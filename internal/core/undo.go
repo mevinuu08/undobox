@@ -688,7 +688,11 @@ func (w *writer) run() (err error) {
 	}
 	sort.Strings(files)
 	// Files of one folder go together, so that folder is opened only once.
-	parallel(batches(files), func(ps []string) {
+	n, batch := workers(), 64
+	if syncEachFile {
+		n, batch = 48, 8 // each file waits for the disk, so many wait together
+	}
+	parallelN(n, batches(files, batch), func(ps []string) {
 		dir, err := w.root.OpenRoot(filepath.FromSlash(path.Dir(ps[0])))
 		if err != nil {
 			for _, p := range ps {
@@ -777,11 +781,11 @@ func keys(m map[string]uint32) []string {
 	return out
 }
 
-// batches splits a sorted list into runs of up to 64 files in one folder.
-func batches(files []string) (out [][]string) {
+// batches splits a sorted list into runs of up to most files in one folder.
+func batches(files []string, most int) (out [][]string) {
 	for len(files) > 0 {
 		n := 1
-		for n < len(files) && n < 64 && path.Dir(files[n]) == path.Dir(files[0]) {
+		for n < len(files) && n < most && path.Dir(files[n]) == path.Dir(files[0]) {
 			n++
 		}
 		out, files = append(out, files[:n]), files[n:]

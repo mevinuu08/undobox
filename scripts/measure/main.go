@@ -66,6 +66,7 @@ func main() {
 			t := time.Now()
 			out, err := c.CombinedOutput()
 			times[what] = append(times[what], time.Since(t).Seconds())
+			fmt.Fprintf(os.Stderr, "  %s: %.2f s\n", what, time.Since(t).Seconds())
 			if err != nil {
 				panic(string(out))
 			}

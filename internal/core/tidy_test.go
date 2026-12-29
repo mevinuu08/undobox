@@ -77,8 +77,12 @@ func TestCleanRemovesOldPointsOnly(t *testing.T) {
 		}
 		return time.Hour
 	})
-	if freed, err := f.Clean(); err != nil || freed < 2*300<<10/2 {
+	freed, err := f.Clean()
+	if err != nil || f.st.noClone.Load() && freed < 2*300<<10 { // clones take no space of their own
 		t.Fatalf("freed %d, %v", freed, err)
+	}
+	if des, _ := os.ReadDir(filepath.Join(f.dir, "objects")); len(des) != 4 {
+		t.Errorf("%d big files kept, want 4", len(des))
 	}
 	tl, _ := readTimeline(f.tlPath())
 	// The newest old point stays too: it was the folder's state until an hour ago.

@@ -42,7 +42,7 @@ jobs:
           $env:TMP = "V:\"; $env:TEMP = "V:\"; $env:UNDOBOX_COW = "1"
           go test -count=1 -v -run CopyOnWrite ./internal/e2e
       - name: Measure with 48,000 files
-        run: go run ./scripts/measure
+        run: go run ./scripts/measure -rounds ${{ runner.os == 'Windows' && 1 || 3 }}
 
   security:
     runs-on: ubuntu-24.04

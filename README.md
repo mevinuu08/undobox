@@ -86,11 +86,11 @@ Measured on a small 4-core ARM Linux server with a slow disk (about 100 MB per s
 
 | | |
 |---|---|
-| First save | 7.6 seconds (2.0 if the files were just used) |
+| First save | 6.9 seconds (1.5 if the files were just used) |
 | Save when nothing changed | 0.2 seconds |
 | Save after one new file | 0.2 seconds |
-| Undo after **everything** was deleted | 5.9 seconds |
-| Space for the saved copy | 200 MB, 62% of the folder |
+| Undo after **everything** was deleted | 5.0 seconds |
+| Space for the saved copy | 196 MB, 61% of the folder |
 
 Every restored file matched the original.
 
