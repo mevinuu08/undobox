@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=UndoBox
+Comment=Undo what an AI agent did to your files
+Exec=UndoBoxApp
+Icon=undobox
+Terminal=false
+Categories=Utility;

@@ -36,6 +36,7 @@ async function busy(text, fn) {
     working = false;
     for (const b of document.querySelectorAll("#undo,#go,#add,#add-first,#resume,#resume-cancel")) b.disabled = false;
     await refresh();
+    if (hist && current) markRows();
   }
 }
 
@@ -90,7 +91,7 @@ function problem(f) {
 async function showFolder(f) {
   $("name").textContent = f.name;
   $("path").textContent = f.path;
-  const bad = problem(f), last = f.glance.last;
+  const bad = f.glance.pending ? "" : problem(f), last = f.glance.last;
   $("status").classList.toggle("bad", !!bad);
   $("status").textContent = bad || `Protected: ${many(last?.files ?? 0, "file", "files")}, ${size(last?.bytes ?? 0)}. Saved copies use ${size(f.glance.used)}.`;
   $("pending").hidden = !f.glance.pending;
@@ -145,6 +146,7 @@ function drawRows() {
     l.append(el("span", "who", whoText(r) + (r.running ? " (still working)" : "")));
     const w = el("span", "what");
     w.append(...countSpans(r.counts));
+    if (r.self) w.append(el("span", r.self.includes("deleted") ? "del" : "chg", r.self));
     l.append(w);
     if (r.cmds?.length) {
       const c = el("span", "cmd", r.cmds[0] + (r.cmds.length > 1 ? `  (and ${r.cmds.length - 1} more)` : ""));
@@ -167,7 +169,8 @@ function markRows() {
     l.classList.toggle("undone", i < at);
   });
   $("bar").hidden = !hist.rows.length;
-  $("undo").disabled = at < 0 || working;
+  $("undo").disabled = at < 0 || working || hist.pending;
+  if (hist.pending) { $("bar-text").textContent = "First finish the interrupted undo, or put things back."; return; }
   if (at < 0) { $("bar-text").textContent = "Choose a change above to undo it."; return; }
   const r = hist.rows[at];
   const newer = hist.rows.slice(0, at), agents = newer.filter(x => x.kind === "run" || x.kind === "tool").length;

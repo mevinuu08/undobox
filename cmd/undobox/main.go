@@ -297,7 +297,7 @@ func runCmd(args []string) error {
 		fmt.Fprintln(os.Stderr, "UndoBox: could not save after the command:", err)
 	}
 	if h, err := f.History(1); err == nil && len(h.Rows) > 0 && h.Last.ID == h.Rows[0].To && h.Rows[0].Kind != "unknown" && rep != nil && rep.New {
-		fmt.Fprintf(os.Stderr, "UndoBox: %s. To go back: undobox undo %d\n", counts(h.Rows[0].Counts), h.Rows[0].From)
+		fmt.Fprintf(os.Stderr, "UndoBox: %s. To go back: undobox undo %d\n", what(&h.Rows[0]), h.Rows[0].From)
 	}
 	if code != 0 {
 		return exitCode(code)
@@ -340,6 +340,14 @@ func counts(c core.Counts) string {
 	}
 	add(c.Unsaved, "NOT saved")
 	return strings.Join(p, ", ")
+}
+
+func what(r *core.Row) string {
+	c := counts(r.Counts)
+	if c != "" && r.Self != "" {
+		c += ", "
+	}
+	return c + r.Self
 }
 
 func who(r *core.Row) string {
@@ -386,7 +394,7 @@ func listCmd(args []string) error {
 	}
 	for i := range h.Rows {
 		r := &h.Rows[i]
-		fmt.Printf("%6d  %-20s %-24s %s\n", r.From, when(r.Time), clip(who(r), 24), counts(r.Counts))
+		fmt.Printf("%6d  %-20s %-24s %s\n", r.From, when(r.Time), clip(who(r), 24), what(r))
 		for j, c := range r.Cmds {
 			if j == 3 {
 				fmt.Printf("%54s... and %d more\n", "", len(r.Cmds)-3)
@@ -443,7 +451,7 @@ func show(args []string) error {
 	}
 	for i := range h.Rows {
 		if r := &h.Rows[i]; r.From == n {
-			fmt.Printf("%s, %s: %s\n", when(r.Time), who(r), counts(r.Counts))
+			fmt.Printf("%s, %s: %s\n", when(r.Time), who(r), what(r))
 			for _, c := range r.Cmds {
 				fmt.Println("  $", clip(c, 200))
 			}
@@ -525,7 +533,7 @@ func undo(args []string) error {
 			return nil
 		}
 		target = h.Rows[0].From
-		fmt.Printf("Newest change: %s, %s: %s\n", when(h.Rows[0].Time), who(&h.Rows[0]), counts(h.Rows[0].Counts))
+		fmt.Printf("Newest change: %s, %s: %s\n", when(h.Rows[0].Time), who(&h.Rows[0]), what(&h.Rows[0]))
 	}
 	if *to != "" {
 		res, err := f.CopyTo(target, *to, progress("Copying"))

@@ -1,0 +1,124 @@
+# UndoBox
+
+**An undo button for AI agents.** If Claude Code, Codex, Cursor or any other agent deletes or breaks your files, open UndoBox and press Undo.
+
+![The UndoBox window: a timeline of changes and one Undo button](docs/window-light.png)
+
+Think of save points in a game. UndoBox saves your folder before the agent acts. If something goes wrong, you go back to the save point.
+
+- **Any agent.** UndoBox watches the folder, not the agent, so it also catches terminal commands like `rm -rf`.
+- **All files.** Hidden files, files that git ignores (like `.env`), photos, and the `.git` folder itself. Your folder does not need to use git.
+- **Always a preview.** You see what will happen first, and can leave out files.
+- **Your own edits are safe.** Files that changed again after the agent finished are left alone unless you tick them.
+- **Undo can be undone.**
+- **Private.** Everything stays on your computer. No account, no tracking, and UndoBox never goes online.
+
+> **Early version (0.1).** It is tested on Linux only. The Windows and Mac versions compile or are written, but nobody has run them yet. Keep your normal backups.
+
+## Get it
+
+There is no ready-made download yet. To build it you need [Go](https://go.dev/dl/) 1.26 or newer, and on Linux also a C compiler and `libgtk-3-dev libwebkit2gtk-4.1-dev`. On a Mac you need Apple's command line tools.
+
+```bash
+./scripts/package.sh
+```
+
+The result is in the `dist` folder. On Linux, unpack the `.tar.gz` and run `./install.sh` inside it.
+
+## Use it
+
+1. Open UndoBox and choose **Protect a folder**. Pick the folder your agent works in.
+2. Work as usual. UndoBox looks for changes every few seconds.
+3. Something went wrong? Open UndoBox. The agent's last change is already chosen. Press **Undo**, look at the list, and confirm.
+
+After a restart of your computer the background check is off, unless you turn on **Start when I log in** in the settings (bottom left).
+
+### Better protection
+
+The background check can miss a file that was made and destroyed within the same few seconds. It also cannot tell the agent's changes from yours. These two ways are better, because UndoBox then saves right before the agent acts and knows which changes came from it:
+
+- **Claude Code:** in the settings, turn on **Save before every Claude Code step** (or run `undobox hook install`).
+- **Any agent you start from a terminal:** put `undobox run --` in front of it:
+
+```bash
+undobox run -- codex
+```
+
+### In the terminal
+
+| Command | What it does |
+|---|---|
+| `undobox protect` | protect this folder |
+| `undobox run -- claude` | save, then run an agent |
+| `undobox list` | show what changed, newest first |
+| `undobox undo` | undo the newest change (asks first) |
+| `undobox undo 12 --only photos` | undo only one file or folder |
+| `undobox undo 12 --to ../old` | put a copy of the old state somewhere else |
+| `undobox status` | what is protected, and what is **not** |
+
+`undobox help` shows the rest.
+
+## What it cannot do
+
+Please read this part.
+
+- **Only files, only in protected folders.** It cannot take back sent emails, pushed code, online databases, or anything outside the folder. A local database file is saved like any other file, but if a program was writing to it at that moment, the copy may be incomplete.
+- **It is not a backup.** Saved copies are on the same computer. If the disk breaks, they are gone too.
+- **An agent could delete the saved copies.** It runs with your user account, so nothing on the computer can fully stop it. UndoBox keeps the copies outside your folder and makes them read-only, so an accidental `rm -rf` fails. That does not stop a program that tries on purpose.
+- **Saved copies are not encrypted.** They contain everything in the folder, passwords too. Only your user account can read them.
+- **Some files are not saved.** Files over 1 GB, online-only files (OneDrive, iCloud), files you have no permission to read, and special files such as pipes. UndoBox tells you which ones, and never deletes something it could not save first.
+- **There is a space limit.** 20 GB per folder and 30 days by default. The last 24 hours are never thrown away to make room. If space runs out, new files are not saved, and UndoBox says so.
+- **Some details are not restored:** the owner of a file, extended attributes, access lists, Mac tags, hard links (they come back as separate files) and folder dates. On Windows, only the read-only mark is restored, not detailed permissions.
+- **On Windows**, a change that keeps both the size and the date of a file is not noticed. Links need Developer Mode. Files that another program has open cannot be replaced; UndoBox lists them.
+- **You cannot protect your whole home folder or disk.** Choose the folder your agent works in.
+
+## Speed and space
+
+@MEASURE@
+
+Run it yourself: `go run ./scripts/measure`
+
+On disks that can share data between copies (Mac APFS, Linux Btrfs and XFS, Windows Dev Drive), files over 256 KB take no extra space until they change. On other disks UndoBox keeps each different file once and compresses small ones.
+
+## How it differs from other tools
+
+These all exist and are worth a look. Checked in December 2026, from their own documentation:
+
+| | Works with | Catches terminal commands | Files git ignores | Systems | Window |
+|---|---|---|---|---|---|
+| **UndoBox** | any agent | yes | yes | Linux (Windows and Mac not tested yet) | yes |
+| [agent-undo](https://github.com/peaktwilight/agent-undo) | any agent | it watches writes; deletes are not mentioned | no | Mac, Linux; Windows partly | no |
+| [oops](https://github.com/Arshadk07/oops-agent) | agents with hooks | yes | only if you add them | Linux, Mac; Windows experimental | no |
+| [opendot](https://github.com/vedaant00/opendot) | only its own agent | yes | skips some folders by default | not stated | no |
+| [YoloFS](https://github.com/YoloFS/YoloFS) | any command | yes | not stated | Linux with a kernel module; others in a virtual machine | no |
+| Claude Code `/rewind` | Claude Code | no, unless Claude also edited the file | not stated | not stated | no |
+| Copilot CLI `/rewind` | Copilot CLI | not stated | not stated | not stated | no |
+
+YoloFS is stronger in one way: changes do not reach your real files until you accept them. UndoBox is simpler to install and lets the agent work normally.
+
+No code from these projects is used.
+
+## How it works
+
+- A save lists the folder and reads only files whose size, date or change time is different from last time. Contents are stored once each, named by their SHA-256 hash.
+- A save counts only after everything is safely on the disk. If the computer stops halfway, the older saves are untouched.
+- Before an undo, the folder is saved again. The undo then writes down its plan. Each file is written next to the old one, checked against its hash, and swapped in as one step. If an undo is interrupted, UndoBox offers to finish it or to put things back.
+- Undo cannot follow links out of the folder, even if an agent plants one.
+
+The code: `internal/core` is the engine, `internal/agent` holds the background check, the wrapper and the Claude Code hook, `cmd/undobox` is the command and `cmd/undobox-app` the window. It is written in [Go](https://go.dev) because that gives one small program without anything to install beside it, for all three systems. The window uses the web view your system already has, through [Wails](https://wails.io), so the whole download is about 5 MB.
+
+### Tests
+
+```bash
+go test ./internal/...
+```
+
+A script plays the rogue agent: it deletes, overwrites, renames, locks and replaces files with shell commands. The tests then compare every file's hash, permissions and date with the original. Others kill UndoBox in the middle of saves and undos, edit files after the agent, damage a saved copy, and plant links that lead outside. `scripts/test-cow.sh` repeats the main tests on real Btrfs and XFS disks. All tests use temporary folders.
+
+## Remove it
+
+`undobox hook remove`, `undobox login off`, `undobox background off`, then delete the program. The saved copies are in `~/.local/share/undobox` (Linux), `~/Library/Application Support/UndoBox` (Mac) or `%LocalAppData%\UndoBox` (Windows). They are read-only, so use `undobox forget FOLDER` first.
+
+## Licence
+
+[MIT](LICENSE). Libraries: [THIRD-PARTY.md](THIRD-PARTY.md).

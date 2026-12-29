@@ -174,6 +174,7 @@ type Row struct {
 	Running bool      `json:"running"`
 	Unsure  bool      `json:"unsure"` // the end of the activity was not seen
 	Counts  Counts    `json:"counts"`
+	Self    string    `json:"self,omitempty"` // what happened to the protected folder itself
 	group   string
 }
 
@@ -282,7 +283,15 @@ func (f *Folder) History(limit int) (*History, error) {
 		if err != nil {
 			return nil, err
 		}
-		if r.Counts = count(cs); r.Counts.None() && a.Mode == b.Mode {
+		switch {
+		case b.Gone && !a.Gone:
+			r.Self = "the whole folder was deleted"
+		case a.Gone && !b.Gone:
+			r.Self = "the folder is back"
+		case a.Mode != b.Mode:
+			r.Self = "the folder's own permissions changed"
+		}
+		if r.Counts = count(cs); r.Counts.None() && r.Self == "" {
 			continue
 		}
 		h.Rows = append(h.Rows, r)

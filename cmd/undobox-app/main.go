@@ -138,7 +138,8 @@ func open(id string) (*core.Folder, error) {
 
 // AddFolder lets the person choose a folder, then saves and protects it.
 func (a *App) AddFolder() (string, error) {
-	p, err := wr.OpenDirectoryDialog(a.ctx, wr.OpenDialogOptions{Title: "Choose a folder to protect"})
+	home, _ := os.UserHomeDir()
+	p, err := wr.OpenDirectoryDialog(a.ctx, wr.OpenDialogOptions{Title: "Choose a folder to protect", DefaultDirectory: home})
 	if err != nil || p == "" {
 		return "", err
 	}
