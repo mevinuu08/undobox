@@ -50,7 +50,7 @@ type store struct {
 	mu       sync.RWMutex
 	idx      map[Hash]loc
 	packs    []string
-	open     map[int32]*os.File
+	open     map[int32]*packHandle
 	w        *packWriter
 	trees    map[Hash][]Entry
 	treeSize int    // entries in trees
@@ -110,7 +110,7 @@ func (s *store) load() error {
 	defer s.mu.Unlock()
 	s.seen = ""
 	s.closeFiles()
-	s.idx, s.open, s.used = map[Hash]loc{}, map[int32]*os.File{}, 0
+	s.idx, s.used = map[Hash]loc{}, 0
 	number := map[string]int32{} // a pack keeps its number, because another goroutine may hold it
 	for i, n := range s.packs {
 		number[n] = int32(i)
@@ -180,8 +180,28 @@ func (s *store) load() error {
 	return nil
 }
 
+// packHandle is an open pack. It is closed only when nobody reads from it any
+// more. On Windows, Go waits forever if a file is closed just when another
+// goroutine starts to read it (internal/poll, readWriteLock).
+type packHandle struct {
+	*os.File
+	readers int  // guarded by store.mu
+	dropped bool // close it after the last reader
+}
+
 func (s *store) closeFiles() {
 	for _, f := range s.open {
+		if f.dropped = true; f.readers == 0 {
+			f.Close()
+		}
+	}
+	s.open = map[int32]*packHandle{}
+}
+
+func (s *store) release(f *packHandle) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f.readers--; f.readers == 0 && f.dropped {
 		f.Close()
 	}
 }
@@ -190,7 +210,6 @@ func (s *store) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closeFiles()
-	s.open = map[int32]*os.File{}
 }
 
 func (s *store) packPath(name string) string { return filepath.Join(s.dir, "packs", name+".pack") }
@@ -596,22 +615,25 @@ func readSmall(f *os.File, size int64) ([]byte, error) {
 	return b[:n], err
 }
 
-// packFile returns an open pack. Handles stay open for speed.
-func (s *store) packFile(n int32) (*os.File, error) {
+// packFile returns an open pack, to be released after reading. Handles stay
+// open for speed.
+func (s *store) packFile(n int32) (*packHandle, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if f := s.open[n]; f != nil {
-		return f, nil
-	}
-	if len(s.open) >= 64 {
-		s.closeFiles()
-		s.open = map[int32]*os.File{}
-	}
-	f, err := os.Open(s.packPath(s.packs[n]))
-	if err == nil {
+	f := s.open[n]
+	if f == nil {
+		if len(s.open) >= 64 {
+			s.closeFiles()
+		}
+		in, err := os.Open(s.packPath(s.packs[n]))
+		if err != nil {
+			return nil, err
+		}
+		f = &packHandle{File: in}
 		s.open[n] = f
 	}
-	return f, err
+	f.readers++
+	return f, nil
 }
 
 // find looks an object up, reading the index again once in case another
@@ -634,24 +656,20 @@ func (s *store) find(h Hash) (loc, error) {
 }
 
 func (s *store) readRec(l loc) ([]byte, error) {
-	var b []byte
-	for try := 0; ; try++ {
-		f, err := s.packFile(l.pack)
-		if err != nil {
-			return nil, err
-		}
-		if b == nil { // a damaged size must not cost gigabytes of memory
-			if fi, err := f.Stat(); err == nil && (l.off < 0 || l.off > fi.Size() || int64(l.clen) > fi.Size()-l.off) {
-				return nil, errCorrupt
-			}
-			b = make([]byte, l.clen)
-		}
-		if _, err = f.ReadAt(b, l.off); err == nil {
-			return b, nil
-		} else if !errors.Is(err, os.ErrClosed) || try > 5 {
-			return nil, err
-		}
+	f, err := s.packFile(l.pack)
+	if err != nil {
+		return nil, err
 	}
+	defer s.release(f)
+	// A damaged size must not cost gigabytes of memory.
+	if fi, err := f.Stat(); err == nil && (l.off < 0 || l.off > fi.Size() || int64(l.clen) > fi.Size()-l.off) {
+		return nil, errCorrupt
+	}
+	b := make([]byte, l.clen)
+	if _, err := f.ReadAt(b, l.off); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // get returns content after checking it against its hash.
@@ -880,7 +898,6 @@ func (s *store) sweep(live map[Hash]bool) error {
 	}
 	crashPoint("sweep")
 	s.closeFiles()
-	s.open = map[int32]*os.File{}
 	for _, n := range old {
 		os.Remove(s.packPath(names[n]))
 		os.Remove(s.idxPath(names[n]))

@@ -285,6 +285,7 @@ func TestMovedFolder(t *testing.T) {
 	if f, err = OpenFolder(c, id); err != nil {
 		t.Fatal(err)
 	}
+	defer f.Close()
 	if _, err := undoAll(t, f, first.ID); err != nil {
 		t.Fatal(err)
 	}

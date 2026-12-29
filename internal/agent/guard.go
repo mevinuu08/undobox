@@ -139,7 +139,16 @@ func runGuard(ctx context.Context) (updated bool, err error) {
 	}
 	defer l.Close()
 	os.Remove(guardFile("guard.stop"))
-	defer os.Remove(guardFile("guard.json"))
+	ours := func() bool { // false once someone deleted the saved copies by hand
+		a, err := l.Stat()
+		b, err2 := os.Stat(guardFile("guard.lock"))
+		return err == nil && err2 == nil && os.SameFile(a, b)
+	}
+	defer func() {
+		if ours() {
+			os.Remove(guardFile("guard.json"))
+		}
+	}()
 	state := GuardState{PID: os.Getpid(), Version: core.Version, Folders: map[string]FolderState{}}
 	next := map[string]time.Time{}
 	checks := map[string]*check{}
@@ -236,6 +245,9 @@ func runGuard(ctx context.Context) (updated bool, err error) {
 			if stopping() {
 				return false, nil
 			}
+		}
+		if !ours() {
+			return false, nil // another one may be at work by now
 		}
 		if replaced() {
 			return true, nil

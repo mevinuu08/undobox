@@ -130,3 +130,29 @@ func TestSettled(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Someone deleted the whole store by hand. The old check must end, or it would
+// go on beside the new one.
+func TestGuardEndsWithoutItsStore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not let a file in use be deleted")
+	}
+	home := filepath.Join(t.TempDir(), "store")
+	t.Setenv(core.EnvHome, home)
+	ended := make(chan error, 1)
+	go func() { ended <- RunGuard(t.Context()) }()
+	for end := time.Now().Add(10 * time.Second); Guard() == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it did not start")
+		}
+	}
+	os.RemoveAll(home)
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("it goes on without a lock")
+	}
+}

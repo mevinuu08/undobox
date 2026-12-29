@@ -262,7 +262,7 @@ func TestNoRoomIsReadEveryTime(t *testing.T) {
 	t0 = time.Now()
 	saved(t, f, false)
 	quick := time.Since(t0)
-	if slow > 20*quick {
+	if slow > 20*quick+50*time.Millisecond { // reading 400 MB takes far longer
 		t.Errorf("nothing changed, new=%v: %v with 400 MB of files that did not fit, %v without", rep.New, slow, quick)
 	}
 }

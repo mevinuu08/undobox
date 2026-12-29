@@ -66,7 +66,7 @@ func TestMovedProgram(t *testing.T) {
 	}
 	set, err := os.ReadFile(filepath.Join(base, "claude", "settings.json"))
 	must(t, err)
-	if !strings.Contains(string(set), now) || strings.Contains(string(set), "old") || strings.Count(string(set), "--strict") == 0 {
+	if !strings.Contains(string(set), now) || strings.Contains(string(set), "$pl") || strings.Count(string(set), "--strict") == 0 {
 		t.Error(string(set))
 	}
 }

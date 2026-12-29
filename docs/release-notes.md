@@ -19,6 +19,7 @@ This version fixes weak points found in a hard second look at 0.1.0. Some of the
 - Tidying up never removes the last copy of a file that was deleted.
 - When space runs out, old copies make room for new files. Before, new files could stay unsaved.
 - A computer clock that is wrong for a moment no longer upsets the clean-up.
+- On Windows, copying out an old state while old copies were being tidied up could hang. Fixed.
 
 It is also faster with weeks of history, with very many equal files, and with files that are too big to fit.
 
