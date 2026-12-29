@@ -25,7 +25,7 @@ case $pack in
   ditto -x -k "$pack" .
   codesign --verify --deep --strict UndoBox.app
   dir=UndoBox.app/Contents/MacOS cli=$PWD/$dir/undobox
-  lipo -archs "$cli" "$dir/UndoBoxApp"
+  for b in "$cli" "$dir/UndoBoxApp"; do lipo "$b" -verify_arch arm64 x86_64; done
   ;;
 *)
   7z x -bso0 "$pack"
