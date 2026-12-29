@@ -261,7 +261,6 @@ func protect(args []string) error {
 func runCmd(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	name := fs.String("name", "", "")
-	anyway := fs.Bool("anyway", false, "")
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, help) }
 	if err := fs.Parse(args); err != nil {
@@ -291,10 +290,7 @@ func runCmd(args []string) error {
 		fmt.Fprintf(os.Stderr, "UndoBox: saved %s (%s). Changes outside this folder cannot be undone.\n", core.Show(fc.Path), plural(r.Snap.Files, "file", "files"))
 		sayUnsaved(r)
 	}, progress("Saving"))
-	if err != nil && rep == nil && !*anyway {
-		if code == 127 || code == 126 {
-			return fmt.Errorf("could not start %s: %w", fs.Arg(0), err)
-		}
+	if errors.Is(err, agent.ErrStart) || errors.Is(err, agent.ErrBefore) {
 		return err
 	}
 	if err != nil {
@@ -517,7 +513,7 @@ func undo(args []string) error {
 			return err
 		}
 	} else {
-		if _, _, err := f.Save(false, progress("Looking at")); err != nil {
+		if _, _, err := f.Look(progress("Looking at")); err != nil {
 			return err
 		}
 		h, err := f.History(1)

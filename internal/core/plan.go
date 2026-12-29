@@ -65,7 +65,7 @@ func (f *Folder) Preview(target int, prog Progress) (*Plan, error) {
 	if f.pending() != nil {
 		return nil, ErrPending
 	}
-	f.openRoot(target)
+	f.openRoot()
 	now, _, err := f.save(false, prog)
 	if err != nil {
 		return nil, err
@@ -197,7 +197,7 @@ func (p *Plan) Pick(paths []string) (ids []int, missing []string) {
 
 // openRoot lets the owner back into a folder whose own permissions were
 // removed. Without that, nothing inside could even be looked at.
-func (f *Folder) openRoot(target int) {
+func (f *Folder) openRoot() {
 	fi, err := os.Lstat(f.Conf.Path)
 	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o500 == 0o500 {
 		return
@@ -206,9 +206,23 @@ func (f *Folder) openRoot(target int) {
 	if err != nil {
 		return
 	}
-	if i := t.index(target); i >= 0 && t.Snaps[i].Mode&0o500 == 0o500 {
-		os.Chmod(f.Conf.Path, fileMode(t.Snaps[i].Mode))
+	for i := len(t.Snaps) - 1; i >= 0; i-- {
+		if m := t.Snaps[i].Mode; m&0o500 == 0o500 {
+			os.Chmod(f.Conf.Path, fileMode(m))
+			return
+		}
 	}
+}
+
+// Look saves the folder as it is now, before the person decides what to undo.
+func (f *Folder) Look(prog Progress) (*Snap, *Report, error) {
+	l, err := f.lock()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer l.Close()
+	f.openRoot()
+	return f.save(false, prog)
 }
 
 // Details lists what happened between two saved points.

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'">
+<title>UndoBox</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<nav id="side" aria-label="Protected folders">
+  <h1>Protected folders</h1>
+  <ul id="folders"></ul>
+  <button type="button" id="add">Protect a folder…</button>
+  <button type="button" id="settings-open" class="quiet"><span id="guard-dot" class="dot"></span><span id="guard-text"></span></button>
+</nav>
+
+<main>
+  <section id="welcome" hidden>
+    <h2>An undo button for AI agents</h2>
+    <p>Choose the folder your agent works in. UndoBox saves it now, and again whenever something changes. If the agent deletes or breaks files, you can go back.</p>
+    <button type="button" id="add-first" class="primary">Protect a folder…</button>
+    <p class="hint">Works with any agent. Saved copies stay on this computer.</p>
+  </section>
+
+  <section id="view" hidden aria-labelledby="name">
+    <header>
+      <div>
+        <h2 id="name"></h2>
+        <button type="button" id="path" class="link" title="Show in file manager"></button>
+      </div>
+      <button type="button" id="forget-open" class="quiet">Stop protecting</button>
+    </header>
+    <p id="status" role="status"></p>
+    <button type="button" id="unsaved-open" class="notice" hidden></button>
+    <div id="pending" class="notice" hidden>
+      <p>The last undo was interrupted. Nothing is lost.</p>
+      <button type="button" id="resume" class="primary">Finish it</button>
+      <button type="button" id="resume-cancel">Put things back</button>
+    </div>
+    <div id="rows" role="radiogroup" aria-label="Changes, newest first"></div>
+    <button type="button" id="more" class="quiet" hidden>Show older changes</button>
+    <footer id="bar" hidden>
+      <p id="bar-text"></p>
+      <button type="button" id="undo" class="primary big">Undo…</button>
+    </footer>
+  </section>
+</main>
+
+<dialog id="preview" aria-labelledby="preview-title">
+  <h2 id="preview-title"></h2>
+  <p id="preview-sum"></p>
+  <p id="preview-warn" class="notice" hidden></p>
+  <div id="tabs" role="group" aria-label="Which files to show"></div>
+  <div id="list" tabindex="0" role="group" aria-label="Files"><div id="pad"></div></div>
+  <p class="hint" id="preview-hint"></p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Cancel</button>
+    <button type="button" id="go" class="primary"></button>
+  </form>
+</dialog>
+
+<dialog id="note" aria-labelledby="note-title">
+  <h2 id="note-title"></h2>
+  <p id="note-text"></p>
+  <ul id="note-list"></ul>
+  <form method="dialog"><button value="ok" class="primary" autofocus>Close</button></form>
+</dialog>
+
+<dialog id="forget" aria-labelledby="forget-title">
+  <h2 id="forget-title">Stop protecting this folder?</h2>
+  <p>Its saved copies will be deleted, so you can no longer go back. The folder itself stays as it is.</p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Keep protecting</button>
+    <button type="button" id="forget-go" class="danger">Delete saved copies</button>
+  </form>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <label class="set"><input type="checkbox" id="set-guard"><span><b>Save in the background</b>Looks for changes every few seconds. Works with any agent.</span></label>
+  <label class="set"><input type="checkbox" id="set-login"><span><b>Start when I log in</b>Keeps the background check on after a restart.</span></label>
+  <label class="set"><input type="checkbox" id="set-hook"><span><b>Save before every Claude Code step</b>Adds UndoBox to Claude Code's settings file. Your other settings stay as they are.</span></label>
+  <p class="hint" id="limits"></p>
+  <form method="dialog"><button value="ok" class="primary">Done</button></form>
+</dialog>
+
+<div id="busy" role="status" hidden><span id="busy-text"></span><progress id="busy-bar"></progress></div>
+</body>
+</html>

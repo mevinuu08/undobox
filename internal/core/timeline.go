@@ -223,3 +223,36 @@ func (f *Folder) logAct(a *Activity) error {
 }
 
 func (f *Folder) String() string { return fmt.Sprintf("%s (%s)", f.Conf.Path, f.Conf.ID) }
+
+// Glance is a quick look at a folder's state that does not open its store.
+type Glance struct {
+	Last    *Snap `json:"last"`
+	Used    int64 `json:"used"`
+	Pending bool  `json:"pending"`
+	Missing bool  `json:"missing"` // the folder is not on the disk now
+}
+
+func Look(id, path string) Glance {
+	var g Glance
+	h, err := Home()
+	if err != nil {
+		return g
+	}
+	dir := filepath.Join(h, "folders", id)
+	if t, err := readTimeline(filepath.Join(dir, "timeline.jsonl")); err == nil {
+		g.Last = t.last()
+	}
+	for _, d := range []string{"packs", "objects"} {
+		des, _ := os.ReadDir(filepath.Join(dir, d))
+		for _, de := range des {
+			if fi, err := de.Info(); err == nil && filepath.Ext(de.Name()) != cloneExt && filepath.Ext(de.Name()) != ".idx" {
+				g.Used += fi.Size()
+			}
+		}
+	}
+	_, err = os.Stat(filepath.Join(dir, "undo.journal"))
+	g.Pending = err == nil
+	_, err = os.Stat(path)
+	g.Missing = errors.Is(err, os.ErrNotExist)
+	return g
+}

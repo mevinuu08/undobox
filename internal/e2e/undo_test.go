@@ -44,7 +44,7 @@ func TestRogueAgentIsUndoneExactly(t *testing.T) {
 	}
 	out := b.undobox("undo", "--yes")
 	same(t, "the folder after undo", fingerprint(t, b.dir), before)
-	b.sh("git status --porcelain | grep -v '^??' && exit 1; git fsck --no-progress")
+	b.sh("git --no-optional-locks status --porcelain | grep -v '^??' && exit 1; git fsck --no-progress")
 
 	// Undo is itself undoable, there and back again.
 	redo := out[strings.LastIndex(out, "undobox undo ")+len("undobox undo "):]
@@ -281,8 +281,10 @@ func TestLockedAway(t *testing.T) {
 	b.undobox("undo", "--yes")
 	same(t, "the project", fingerprint(t, b.dir), before)
 
-	b.undobox("run", "--", "sh", "-c", "rm README.md; chmod 000 .")
-	b.undobox("undo", "2", "--folder", b.dir, "--all", "--yes")
+	if out := b.undobox("run", "--", "sh", "-c", "rm README.md; chmod 000 ."); !strings.Contains(out, "has been locked") {
+		t.Errorf("the locked folder is not reported: %s", out)
+	}
+	b.undobox("undo", "--folder", b.dir, "--yes")
 	same(t, "the project after its own folder was locked", fingerprint(t, b.dir), before)
 }
 

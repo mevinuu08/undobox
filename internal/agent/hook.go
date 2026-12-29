@@ -212,6 +212,15 @@ func (o *object) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// plainJSON keeps characters like & and < as they are.
+func plainJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	err := e.Encode(v)
+	return bytes.TrimSpace(b.Bytes()), err
+}
+
 func (o object) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -219,7 +228,7 @@ func (o object) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		k, _ := json.Marshal(f.key)
+		k, _ := plainJSON(f.key)
 		b.Write(k)
 		b.WriteByte(':')
 		b.Write(f.val)
@@ -238,7 +247,7 @@ func (o object) get(k string) json.RawMessage {
 }
 
 func (o *object) set(k string, v any) error {
-	b, err := json.Marshal(v)
+	b, err := plainJSON(v)
 	if err != nil {
 		return err
 	}
@@ -351,7 +360,7 @@ func SetHook(settings string, on, strict bool) error {
 	} else if err := top.set("hooks", hooks); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(top)
+	raw, err := plainJSON(top)
 	if err != nil {
 		return err
 	}

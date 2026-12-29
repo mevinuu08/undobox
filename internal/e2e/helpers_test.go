@@ -71,7 +71,7 @@ func must(t *testing.T, err error) {
 func (b *box) cmd(args ...string) *exec.Cmd {
 	c := exec.Command(bin, args...)
 	c.Dir = b.dir
-	if _, err := os.Stat(b.dir); err != nil {
+	if _, err := os.ReadDir(b.dir); err != nil { // deleted or locked by the test
 		c.Dir = filepath.Dir(b.dir)
 	}
 	c.Env = append(append(os.Environ(), "UNDOBOX_HOME="+b.home), b.env...)

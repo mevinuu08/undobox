@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -12,19 +13,24 @@ import (
 	"github.com/mevinuu08/undobox/internal/core"
 )
 
+var (
+	ErrStart  = errors.New("the command could not start")
+	ErrBefore = errors.New("the command was not run, because the folder could not be saved first")
+)
+
 // Run saves the folder, runs a command, and saves again. While the command
 // runs, the folder is also saved every few seconds when something changed.
 func Run(f *core.Folder, name string, argv []string, begun func(*core.Report), prog core.Progress) (exit int, rep *core.Report, err error) {
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
-		return 127, nil, err
+		return 127, nil, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	if name == "" {
 		name = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(argv[0]), ".exe"), ".cmd")
 	}
 	act, first, err := f.Begin(core.Activity{Kind: "run", Agent: name, Cmd: strings.Join(argv, " "), PID: os.Getpid()}, prog)
 	if err != nil {
-		return 1, nil, err
+		return 1, nil, fmt.Errorf("%w: %w", ErrBefore, err)
 	}
 	if begun != nil {
 		begun(first)
@@ -37,7 +43,7 @@ func Run(f *core.Folder, name string, argv []string, begun func(*core.Report), p
 	defer signal.Stop(sigs)
 	if err := cmd.Start(); err != nil {
 		f.End(act, nil)
-		return 126, nil, err
+		return 126, nil, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

@@ -277,6 +277,9 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 		s.dir(root)
 		s.wg.Wait()
 		if root.e.Kind == KindUnsaved {
+			if root.e.Note == noteLocked {
+				return nil, nil, fmt.Errorf("%s has been locked: its permissions were taken away. `undobox undo` opens it again", f.Conf.Path)
+			}
 			return nil, nil, fmt.Errorf("cannot read %s: %s", f.Conf.Path, root.e.Note)
 		}
 	}
