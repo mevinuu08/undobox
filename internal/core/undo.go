@@ -530,8 +530,10 @@ type writer struct {
 	opened            func(map[string]uint32) error
 	reopened          map[string]uint32 // folders that an interrupted undo had opened
 	tag               string            // goes into the names of temporary files
+	mu                sync.Mutex
+	unflushed         []string // restored, but maybe not on the disk yet
 	done              atomic.Int64
-	total             int
+	total, toWrite    int
 }
 
 var errMoved = errors.New("it changed while undo was running")
@@ -576,7 +578,7 @@ func (w *writer) run() (err error) {
 			modes = append(modes, p)
 		}
 	}
-	w.total = len(delFiles) + len(files) + len(links)
+	w.total, w.toWrite = len(delFiles)+len(files)+len(links), len(files)
 	stop := w.report()
 	defer stop()
 
@@ -693,11 +695,7 @@ func (w *writer) run() (err error) {
 	}
 	sort.Strings(files)
 	// Files of one folder go together, so that folder is opened only once.
-	n, batch := workers(), 64
-	if syncEachFile {
-		n, batch = 16, 16 // each file waits for the disk, so some wait together
-	}
-	parallelN(n, batches(files, batch), func(ps []string) {
+	parallel(batches(files, 64), func(ps []string) {
 		dir, err := w.root.OpenRoot(filepath.FromSlash(path.Dir(ps[0])))
 		if err != nil {
 			for _, p := range ps {
@@ -737,6 +735,9 @@ func (w *writer) run() (err error) {
 		} else {
 			w.res.Modes++
 		}
+	}
+	if err := w.flush(); err != nil {
+		return err
 	}
 	ds := keys(final)
 	sort.Sort(sort.Reverse(sort.StringSlice(ds)))
@@ -816,11 +817,15 @@ func (w *writer) report() (stop func()) {
 	if w.prog == nil || w.total == 0 {
 		return func() {}
 	}
+	steps := w.total
+	if flushLate {
+		steps += w.toWrite // each is written, and later flushed
+	}
 	quit := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for {
-			w.prog(int(w.done.Load()), w.total)
+			w.prog(int(w.done.Load())*w.total/steps, w.total)
 			select {
 			case <-quit:
 				w.prog(w.total, w.total)
@@ -916,8 +921,8 @@ func (w *writer) file(dir *os.Root, p string) (err error) {
 	if err == nil && runtime.GOOS != "windows" {
 		err = out.Chmod(fileMode(e.Mode))
 	}
-	if err == nil {
-		err = flushFile(out)
+	if err == nil && flushLate && e.Mode&0o200 == 0 {
+		err = out.Sync() // flush cannot open a read-only file
 	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
@@ -942,7 +947,50 @@ func (w *writer) file(dir *os.Root, p string) (err error) {
 		return err
 	}
 	w.writable(p)
-	return dir.Rename(tmp, name)
+	if err := dir.Rename(tmp, name); err != nil {
+		return err
+	}
+	if flushLate && e.Mode&0o200 != 0 {
+		w.mu.Lock()
+		w.unflushed = append(w.unflushed, p)
+		w.mu.Unlock()
+	}
+	return nil
+}
+
+// flush sends the content of all restored files to the disk, on systems that
+// cannot do so for a whole disk at once. Doing it for each file as it is
+// written takes about seven times as long. Until this is done the journal
+// stays, so after a power cut `resume` finds and repairs what is missing.
+func (w *writer) flush() error {
+	if len(w.unflushed) == 0 {
+		return nil
+	}
+	sort.Strings(w.unflushed)
+	var first error
+	one := func(p string, how func(*os.File) error) bool {
+		out, err := w.root.OpenFile(filepath.FromSlash(p), os.O_RDWR, 0)
+		if err != nil {
+			return false // gone again, or in use by a program that shuts others out
+		}
+		defer out.Close()
+		if err := how(out); err != nil {
+			w.mu.Lock()
+			if first == nil {
+				first = fmt.Errorf("%s: %w", p, err)
+			}
+			w.mu.Unlock()
+		}
+		return true
+	}
+	parallel(w.unflushed, func(p string) {
+		one(p, flushContent)
+		w.done.Add(1)
+	})
+	// Names, dates and sizes go out in order, so one full flush takes them all.
+	for i := len(w.unflushed) - 1; i >= 0 && !one(w.unflushed[i], (*os.File).Sync); i-- {
+	}
+	return first
 }
 
 func (w *writer) link(p string) error {

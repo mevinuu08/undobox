@@ -38,9 +38,9 @@ func cloudOnly(fi fs.FileInfo) bool {
 
 func syncTree(string) error { return unix.Sync() }
 
-const syncEachFile = false
+const flushLate = false
 
-func flushFile(*os.File) error { return nil } // syncTree covers all files at once
+func flushContent(*os.File) error { return nil } // syncTree covers all files at once
 
 func startWriting(*os.File) {}
 

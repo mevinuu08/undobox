@@ -210,8 +210,8 @@ func TestNoBriefExposure(t *testing.T) {
 	os.Mkdir(sec, 0o755)
 	seen := false
 	meanwhile(t, func() {
+		des, err2 := os.ReadDir(sec) // first, or a change in between looks like a fault
 		d, err1 := os.Stat(sec)
-		des, err2 := os.ReadDir(sec)
 		if err1 == nil && err2 == nil && len(des) > 0 && d.Mode().Perm()&0o077 != 0 {
 			seen = true
 		}
