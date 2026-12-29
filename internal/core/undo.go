@@ -544,14 +544,26 @@ func (w *writer) run() (err error) {
 		w.res.Folders++
 	}
 	sort.Strings(files)
-	parallel(files, func(p string) {
-		defer w.done.Add(1)
-		if err := w.file(p); err != nil {
-			w.problem(p, err)
+	// Files of one folder go together, so that folder is opened only once.
+	parallel(batches(files), func(ps []string) {
+		dir, err := w.root.OpenRoot(filepath.FromSlash(path.Dir(ps[0])))
+		if err != nil {
+			for _, p := range ps {
+				w.problem(p, err)
+			}
+			w.done.Add(int64(len(ps)))
 			return
 		}
-		w.count(&w.res.Restored)
-		crashPoint("undo-file")
+		defer dir.Close()
+		for _, p := range ps {
+			if err := w.file(dir, p); err != nil {
+				w.problem(p, err)
+			} else {
+				w.count(&w.res.Restored)
+				crashPoint("undo-file")
+			}
+			w.done.Add(1)
+		}
 	})
 	for _, p := range links {
 		if err := w.link(p); err != nil {
@@ -604,6 +616,18 @@ func keys(m map[string]uint32) []string {
 	return out
 }
 
+// batches splits a sorted list into runs of up to 64 files in one folder.
+func batches(files []string) (out [][]string) {
+	for len(files) > 0 {
+		n := 1
+		for n < len(files) && n < 64 && path.Dir(files[n]) == path.Dir(files[0]) {
+			n++
+		}
+		out, files = append(out, files[:n]), files[n:]
+	}
+	return out
+}
+
 func (w *writer) count(n *int) {
 	w.res.mu.Lock()
 	*n++
@@ -640,10 +664,14 @@ func (w *writer) report() (stop func()) {
 
 // unchanged makes sure the file is still the one we saved a moment ago.
 func (w *writer) unchanged(p string) error {
+	return w.unchangedIn(w.root, filepath.FromSlash(p), p)
+}
+
+func (w *writer) unchangedIn(dir *os.Root, name, p string) error {
 	if !w.check {
 		return nil
 	}
-	fi, err := w.root.Lstat(filepath.FromSlash(p))
+	fi, err := dir.Lstat(name)
 	have, known := w.f.stats[p]
 	if errors.Is(err, fs.ErrNotExist) {
 		if known && w.c[p] != nil && !w.replaced(p) {
@@ -688,15 +716,15 @@ func (w *writer) temp(p string) string {
 
 // file writes the old content beside the target and then swaps it in, so the
 // target is always either the complete old file or the complete new one.
-func (w *writer) file(p string) (err error) {
-	e, tmp := w.a[p], w.temp(p)
-	out, err := w.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+func (w *writer) file(dir *os.Root, p string) (err error) {
+	e, name, tmp := w.a[p], path.Base(p), tempPrefix+tmpName()
+	out, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err != nil {
-			w.root.Remove(tmp)
+			dir.Remove(tmp)
 		}
 	}()
 	err = w.f.st.writeTo(e.Hash, out)
@@ -711,17 +739,17 @@ func (w *writer) file(p string) (err error) {
 	}
 	crashPoint("undo-temp")
 	mt := time.Unix(0, e.MTime)
-	if err := w.root.Chtimes(tmp, mt, mt); err != nil {
+	if err := dir.Chtimes(tmp, mt, mt); err != nil {
 		return err
 	}
-	if err := w.root.Chmod(tmp, fileMode(e.Mode)); err != nil {
+	if err := dir.Chmod(tmp, fileMode(e.Mode)); err != nil {
 		return err
 	}
-	if err := w.unchanged(p); err != nil {
+	if err := w.unchangedIn(dir, name, p); err != nil {
 		return err
 	}
 	w.writable(p)
-	return w.root.Rename(tmp, filepath.FromSlash(p))
+	return dir.Rename(tmp, name)
 }
 
 func (w *writer) link(p string) error {

@@ -211,10 +211,12 @@ func plainErr(err error) string {
 
 func workers() int { return min(max(runtime.NumCPU(), 2), 8) }
 
-func parallel[T any](items []T, fn func(T)) {
+func parallel[T any](items []T, fn func(T)) { parallelN(workers(), items, fn) }
+
+func parallelN[T any](n int, items []T, fn func(T)) {
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for range min(workers(), len(items)) {
+	for range min(n, len(items)) {
 		wg.Go(func() {
 			for i := next.Add(1) - 1; i < int64(len(items)); i = next.Add(1) - 1 {
 				fn(items[i])
@@ -347,7 +349,8 @@ func (f *Folder) storeFiles(s *scanner, rep *Report, prog Progress) {
 			}
 		})
 	}
-	parallel(s.todo, func(n *node) {
+	// Many reads at once: files that are not in memory mostly wait for the disk.
+	parallelN(4*workers(), s.todo, func(n *node) {
 		defer done.Add(1)
 		sf, err := f.st.saveFile(filepath.Join(s.root, filepath.FromSlash(n.rel)))
 		switch {
