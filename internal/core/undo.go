@@ -1,0 +1,743 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Problem struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+type Result struct {
+	Restored int       `json:"restored"` // files and links put back
+	Removed  int       `json:"removed"`  // new files and links taken away
+	Folders  int       `json:"folders"`
+	Modes    int       `json:"modes"`
+	Kept     []Problem `json:"kept"`   // left alone on purpose
+	Failed   []Problem `json:"failed"` // could not be done
+	Before   int       `json:"before"` // going back to this snapshot undoes the undo
+	mu       sync.Mutex
+}
+
+func (r *Result) kept(p, why string) {
+	r.mu.Lock()
+	r.Kept = append(r.Kept, Problem{Show(p), why})
+	r.mu.Unlock()
+}
+
+func (r *Result) failed(p string, err error) {
+	r.mu.Lock()
+	r.Failed = append(r.Failed, Problem{Show(p), plainErr(err)})
+	r.mu.Unlock()
+}
+
+// journal is on disk while an undo runs. If the undo is cut short, it holds
+// everything needed to finish it or to cancel it.
+type journal struct {
+	Act    Activity          `json:"act"`
+	Target int               `json:"target"`
+	Before int               `json:"before"`
+	Paths  [][]byte          `json:"paths"` // bytes, because names need not be valid text
+	Modes  map[string]uint32 `json:"modes"` // folders opened up for a moment, by quoted name
+}
+
+func (f *Folder) journalPath() string { return filepath.Join(f.dir, "undo.journal") }
+
+func (f *Folder) pending() *journal {
+	b, err := os.ReadFile(f.journalPath())
+	if err != nil {
+		return nil
+	}
+	j := &journal{}
+	if json.Unmarshal(b, j) != nil {
+		return nil
+	}
+	return j
+}
+
+func (f *Folder) saveJournal(j *journal) error {
+	b, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(f.journalPath(), b, 0o600)
+}
+
+// Undo carries out the chosen items of a plan. The folder is saved first, so
+// the undo can itself be undone.
+func (f *Folder) Undo(p *Plan, ids []int, prog Progress) (*Result, error) {
+	l, err := f.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	if f.pending() != nil {
+		return nil, ErrPending
+	}
+	before, _, err := f.save(false, nil)
+	if err != nil {
+		return nil, fmt.Errorf("nothing was undone, because the folder could not be saved first: %w", err)
+	}
+	res := &Result{Before: before.ID, Kept: []Problem{}, Failed: []Problem{}}
+
+	// Whatever changed since the preview was not agreed to.
+	var cs []change
+	if err := f.st.diff(p.Now.root(), before.root(), "", &cs); err != nil {
+		return nil, err
+	}
+	fresh := map[string]bool{}
+	for _, c := range cs {
+		fresh[c.path] = true
+	}
+	sel, unlock := map[string]bool{}, map[string]bool{}
+	for _, id := range ids {
+		if id < 0 || id >= len(p.Items) {
+			continue
+		}
+		it := &p.Items[id]
+		if it.Blocked != "" {
+			res.kept(it.path, it.Blocked)
+			continue
+		}
+		if fresh[it.path] || it.from != "" && fresh[it.from] {
+			res.kept(it.path, "it changed after the preview")
+			continue
+		}
+		sel[it.path] = true
+		if it.from != "" {
+			sel[it.from] = true
+		}
+		if it.Do == DoUnlock {
+			unlock[it.path] = true
+		}
+	}
+	if len(sel) == 0 {
+		return res, nil
+	}
+	j := &journal{Target: p.Target.ID, Before: before.ID,
+		Act: Activity{ID: tmpName(), Kind: "undo", Begin: before.ID, Time: time.Now()}}
+	return res, f.run(j, sel, unlock, &p.Target, before, res, prog)
+}
+
+func (f *Folder) run(j *journal, sel, unlock map[string]bool, target, before *Snap, res *Result, prog Progress) error {
+	j.Paths = nil
+	for p := range sel {
+		j.Paths = append(j.Paths, []byte(p))
+	}
+	if err := f.saveJournal(j); err != nil {
+		return err
+	}
+	if err := appendTimeline(f.tlPath(), tlRec{Act: &j.Act}); err != nil {
+		return err
+	}
+	crashPoint("undo-journal")
+
+	// Open what was locked, look inside, and include what is found there.
+	want := map[string]*Entry{}
+	if err := f.st.flatten(target.root(), "", want); err != nil {
+		return err
+	}
+	cur := before
+	for round := 0; len(unlock) > 0 && round < 100; round++ {
+		root, err := os.OpenRoot(f.Conf.Path)
+		if err != nil {
+			return err
+		}
+		for p := range unlock {
+			if err := root.Chmod(filepath.FromSlash(p), fileMode(want[p].Mode)); err != nil {
+				res.failed(p, err)
+			}
+		}
+		root.Close()
+		if cur, _, err = f.save(false, nil); err != nil {
+			return err
+		}
+		var cs []change
+		if err := f.st.diff(target.root(), cur.root(), "", &cs); err != nil {
+			return err
+		}
+		next := map[string]bool{}
+		for _, it := range items(cs, nil) {
+			under := false
+			for d := it.path; d != "."; d = path.Dir(d) {
+				under = under || unlock[d]
+			}
+			if !under {
+				continue
+			}
+			if it.Blocked != "" {
+				res.kept(it.path, it.Blocked)
+				continue
+			}
+			sel[it.path] = true
+			if it.from != "" {
+				sel[it.from] = true
+			}
+			if it.Do == DoUnlock {
+				next[it.path] = true
+			}
+		}
+		for p := range next {
+			if unlock[p] {
+				delete(next, p) // opening it did not help; do not try for ever
+			}
+		}
+		unlock = next
+		j.Paths = nil
+		for p := range sel {
+			j.Paths = append(j.Paths, []byte(p))
+		}
+		if err := f.saveJournal(j); err != nil {
+			return err
+		}
+	}
+	return f.apply(j, sel, target, cur, res, prog)
+}
+
+func (f *Folder) apply(j *journal, sel map[string]bool, target, cur *Snap, res *Result, prog Progress) error {
+	a, c := map[string]*Entry{}, map[string]*Entry{}
+	if err := f.st.flatten(target.root(), "", a); err != nil {
+		return err
+	}
+	if err := f.st.flatten(cur.root(), "", c); err != nil {
+		return err
+	}
+	withParents(sel, a, c)
+	j.Paths = nil
+	for p := range sel {
+		j.Paths = append(j.Paths, []byte(p))
+	}
+	if err := f.saveJournal(j); err != nil {
+		return err
+	}
+	if cur.Gone {
+		if err := os.Mkdir(f.Conf.Path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		sel["."] = true
+	}
+	w := &writer{f: f, dir: f.Conf.Path, a: a, c: c, sel: sel, res: res, prog: prog, rootMode: target.Mode, curMode: cur.Mode, check: true}
+	w.reopened = map[string]uint32{}
+	for q, mode := range j.Modes {
+		if p, err := strconv.Unquote(q); err == nil {
+			w.reopened[p] = mode
+		}
+	}
+	w.opened = func(m map[string]uint32) error {
+		if len(m) == 0 {
+			return nil
+		}
+		if j.Modes == nil {
+			j.Modes = map[string]uint32{}
+		}
+		for p, mode := range m {
+			if _, ok := j.Modes[fmt.Sprintf("%q", p)]; !ok {
+				j.Modes[fmt.Sprintf("%q", p)] = mode
+			}
+		}
+		return f.saveJournal(j)
+	}
+	if err := w.run(); err != nil {
+		return err
+	}
+	if err := syncTree(f.Conf.Path); err != nil {
+		return err
+	}
+	crashPoint("undo-done")
+	after, _, err := f.save(false, nil)
+	if err != nil {
+		return err
+	}
+	j.Act.End = after.ID
+	if err := appendTimeline(f.tlPath(), tlRec{Act: &j.Act}); err != nil {
+		return err
+	}
+	return os.Remove(f.journalPath())
+}
+
+// Resume finishes an interrupted undo, or cancels it by putting the folder
+// back as it was before that undo started.
+func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
+	l, err := f.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	j := f.pending()
+	if j == nil {
+		return nil, errors.New("there is no interrupted undo here")
+	}
+	now, _, err := f.save(false, nil)
+	if err != nil {
+		return nil, err
+	}
+	t, err := readTimeline(f.tlPath())
+	if err != nil {
+		return nil, err
+	}
+	ti, bi := t.index(j.Target), t.index(j.Before)
+	if ti < 0 || bi < 0 {
+		return nil, errors.New("the saved points of the interrupted undo are missing")
+	}
+	target, before := t.Snaps[ti], t.Snaps[bi]
+	root, err := os.OpenRoot(f.Conf.Path)
+	if err == nil {
+		for _, p := range f.temps {
+			root.Remove(filepath.FromSlash(p)) // half-written copies; the real ones are in the store
+		}
+		root.Close()
+	}
+	a, b, n := map[string]*Entry{}, map[string]*Entry{}, map[string]*Entry{}
+	for _, x := range []struct {
+		s *Snap
+		m map[string]*Entry
+	}{{&target, a}, {&before, b}, {now, n}} {
+		if err := f.st.flatten(x.s.root(), "", x.m); err != nil {
+			return nil, err
+		}
+	}
+	res := &Result{Before: j.Before, Kept: []Problem{}, Failed: []Problem{}}
+	sel := map[string]bool{}
+	same := func(x, y *Entry) bool { return x == nil && y == nil || x != nil && y != nil && sameThing(x, y) }
+	for _, pb := range j.Paths {
+		p := string(pb)
+		cur := n[p]
+		// A half-made folder has temporary permissions; that is our own doing.
+		ours := cur == nil || same(cur, a[p]) || same(cur, b[p]) || cur.Kind == KindDir && (isDirLike(a[p]) || isDirLike(b[p]))
+		if !ours {
+			res.kept(p, "it changed after the undo was interrupted")
+			continue
+		}
+		sel[p] = true
+	}
+	goal := &target
+	if cancel {
+		goal = &before
+	}
+	if err := f.apply(j, sel, goal, now, res, prog); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// withParents adds the folders that must exist before the chosen files can
+// come back.
+func withParents(sel map[string]bool, a, c map[string]*Entry) {
+	for p := range sel {
+		if a[p] == nil {
+			continue
+		}
+		for d := path.Dir(p); d != "."; d = path.Dir(d) {
+			if a[d] != nil && a[d].Kind == KindDir && (c[d] == nil || c[d].Kind != KindDir) {
+				sel[d] = true
+			}
+		}
+	}
+}
+
+// CopyTo writes a saved state into a new or empty folder and leaves the
+// protected folder alone.
+func (f *Folder) CopyTo(target int, dir string, prog Progress) (*Result, error) {
+	t, err := readTimeline(f.tlPath())
+	if err != nil {
+		return nil, err
+	}
+	i := t.index(target)
+	if i < 0 {
+		return nil, fmt.Errorf("there is no saved point %d", target)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if des, err := os.ReadDir(dir); err != nil {
+		return nil, err
+	} else if len(des) > 0 {
+		return nil, fmt.Errorf("%s is not empty; choose a new or empty folder", dir)
+	}
+	if within(realPath(dir), f.dir) {
+		return nil, errors.New("choose a folder outside UndoBox's own storage")
+	}
+	a, sel := map[string]*Entry{}, map[string]bool{".": true}
+	if err := f.st.flatten(t.Snaps[i].root(), "", a); err != nil {
+		return nil, err
+	}
+	res := &Result{Kept: []Problem{}, Failed: []Problem{}}
+	for p, e := range a {
+		if e.Kind == KindUnsaved {
+			res.kept(p, "no saved copy: "+e.Note)
+			continue
+		}
+		sel[p] = true
+	}
+	w := &writer{f: f, dir: dir, a: a, c: map[string]*Entry{}, sel: sel, res: res, prog: prog,
+		rootMode: t.Snaps[i].Mode, opened: func(map[string]uint32) error { return nil }}
+	return res, w.run()
+}
+
+// writer changes a folder from state c to state a, for the selected paths.
+// All access goes through os.Root, so a link that an agent planted can never
+// lead it outside the folder.
+type writer struct {
+	f                 *Folder
+	dir               string
+	root              *os.Root
+	a, c              map[string]*Entry
+	sel               map[string]bool
+	res               *Result
+	prog              Progress
+	rootMode, curMode uint32
+	check             bool // compare with the last scan before touching a file
+	opened            func(map[string]uint32) error
+	reopened          map[string]uint32 // folders that an interrupted undo had opened
+	done              atomic.Int64
+	total             int
+}
+
+var errMoved = errors.New("it changed while undo was running")
+
+func (w *writer) run() (err error) {
+	if w.root, err = os.OpenRoot(w.dir); err != nil {
+		return err
+	}
+	defer w.root.Close()
+
+	var delFiles, delDirs, mkDirs, files, links, modes []string
+	for p := range w.sel {
+		if p == "." {
+			continue
+		}
+		o, n := w.a[p], w.c[p]
+		if o != nil && o.Kind == KindUnsaved || n != nil && n.Kind == KindUnsaved {
+			if !(o != nil && n != nil && sameThing(o, n)) {
+				w.res.kept(p, "it has no saved copy, so undo does not touch it")
+			}
+			continue
+		}
+		if o != nil && n != nil && sameThing(o, n) {
+			continue
+		}
+		if n != nil && (o == nil || o.Kind != n.Kind) {
+			if n.Kind == KindDir {
+				delDirs = append(delDirs, p)
+			} else {
+				delFiles = append(delFiles, p)
+			}
+		}
+		switch {
+		case o == nil:
+		case o.Kind == KindDir && (n == nil || n.Kind != KindDir):
+			mkDirs = append(mkDirs, p)
+		case o.Kind == KindFile && (n == nil || n.Kind != KindFile || n.Hash != o.Hash):
+			files = append(files, p)
+		case o.Kind == KindLink:
+			links = append(links, p)
+		default:
+			modes = append(modes, p)
+		}
+	}
+	w.total = len(delFiles) + len(files) + len(links)
+	stop := w.report()
+	defer stop()
+
+	// Folders we must write in, but may not: open them, and close them after.
+	open, final := map[string]uint32{}, map[string]uint32{}
+	for d, m := range w.reopened {
+		if n := w.c[d]; d == "." || n != nil && n.Kind == KindDir {
+			final[d] = m
+			if e := w.a[d]; w.sel[d] && e != nil && e.Kind == KindDir {
+				final[d] = e.Mode
+			}
+		}
+	}
+	for _, l := range [][]string{delFiles, delDirs, mkDirs, files, links} {
+		for _, p := range l {
+			d := path.Dir(p)
+			if n := w.c[d]; d != "." && n != nil && n.Kind == KindDir && n.Mode&0o300 != 0o300 {
+				open[d] = n.Mode
+			}
+		}
+	}
+	for d, m := range open {
+		final[d] = m
+	}
+	for _, p := range mkDirs {
+		final[p] = w.a[p].Mode
+	}
+	for _, p := range modes {
+		if w.a[p].Kind == KindDir {
+			final[p] = w.a[p].Mode
+		}
+	}
+	if w.check && w.curMode != 0 && w.curMode&0o300 != 0o300 && len(delFiles)+len(delDirs)+len(mkDirs)+len(files)+len(links) > 0 {
+		open["."], final["."] = w.curMode, w.curMode
+	}
+	if err := w.opened(open); err != nil {
+		return err
+	}
+	if w.sel["."] {
+		final["."] = w.rootMode
+	}
+	opens := keys(open)
+	sort.Strings(opens)
+	for _, d := range opens {
+		if d == "." {
+			os.Chmod(w.dir, 0o700)
+			continue
+		}
+		if err := w.root.Chmod(filepath.FromSlash(d), 0o700); err != nil {
+			w.res.failed(d, err)
+		}
+	}
+
+	parallel(delFiles, func(p string) {
+		defer w.done.Add(1)
+		if err := w.unchanged(p); err != nil {
+			w.problem(p, err)
+			return
+		}
+		w.writable(p)
+		if err := w.root.Remove(filepath.FromSlash(p)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			w.res.failed(p, err)
+			return
+		}
+		w.count(&w.res.Removed)
+		crashPoint("undo-delete")
+	})
+	// Deepest first, and only when empty: a folder may hold things we keep.
+	sort.Slice(delDirs, func(i, j int) bool { return delDirs[i] > delDirs[j] })
+	for _, p := range delDirs {
+		if w.holdsMore(p) {
+			w.res.kept(p, "the folder still holds files that were left alone")
+		} else if err := w.root.Remove(filepath.FromSlash(p)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			w.res.failed(p, err)
+		} else {
+			w.res.Folders++
+		}
+		delete(final, p)
+		if w.a[p] != nil && w.a[p].Kind == KindDir {
+			final[p] = w.a[p].Mode
+		}
+	}
+	sort.Strings(mkDirs)
+	for _, p := range mkDirs {
+		if err := w.root.Mkdir(filepath.FromSlash(p), 0o700); err != nil {
+			if fi, serr := w.root.Lstat(filepath.FromSlash(p)); serr != nil || !fi.IsDir() {
+				w.res.failed(p, err)
+				delete(final, p)
+				continue
+			}
+		}
+		w.res.Folders++
+	}
+	sort.Strings(files)
+	parallel(files, func(p string) {
+		defer w.done.Add(1)
+		if err := w.file(p); err != nil {
+			w.problem(p, err)
+			return
+		}
+		w.count(&w.res.Restored)
+		crashPoint("undo-file")
+	})
+	for _, p := range links {
+		if err := w.link(p); err != nil {
+			w.problem(p, err)
+		} else {
+			w.res.Restored++
+		}
+		w.done.Add(1)
+	}
+	for _, p := range modes {
+		if e := w.a[p]; e.Kind == KindFile {
+			if err := w.unchanged(p); err != nil {
+				w.problem(p, err)
+			} else if err := w.root.Chmod(filepath.FromSlash(p), fileMode(e.Mode)); err != nil {
+				w.res.failed(p, err)
+			} else {
+				w.res.Modes++
+			}
+		} else {
+			w.res.Modes++
+		}
+	}
+	ds := keys(final)
+	sort.Sort(sort.Reverse(sort.StringSlice(ds)))
+	for _, d := range ds {
+		if d == "." {
+			continue
+		}
+		if err := w.root.Chmod(filepath.FromSlash(d), fileMode(final[d])); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			w.res.failed(d, err)
+		}
+	}
+	if m, ok := final["."]; ok && m != 0 {
+		if err := os.Chmod(w.dir, fileMode(m)); err != nil {
+			w.res.failed(".", err)
+		}
+	}
+	sortProblems(w.res.Kept)
+	sortProblems(w.res.Failed)
+	return nil
+}
+
+func sortProblems(p []Problem) { sort.Slice(p, func(i, j int) bool { return p[i].Path < p[j].Path }) }
+
+func keys(m map[string]uint32) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func (w *writer) count(n *int) {
+	w.res.mu.Lock()
+	*n++
+	w.res.mu.Unlock()
+}
+
+func (w *writer) problem(p string, err error) {
+	if errors.Is(err, errMoved) {
+		w.res.kept(p, err.Error())
+	} else {
+		w.res.failed(p, err)
+	}
+}
+
+func (w *writer) report() (stop func()) {
+	if w.prog == nil || w.total == 0 {
+		return func() {}
+	}
+	quit := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			w.prog(int(w.done.Load()), w.total)
+			select {
+			case <-quit:
+				w.prog(w.total, w.total)
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	})
+	return func() { close(quit); wg.Wait() }
+}
+
+// unchanged makes sure the file is still the one we saved a moment ago.
+func (w *writer) unchanged(p string) error {
+	if !w.check {
+		return nil
+	}
+	fi, err := w.root.Lstat(filepath.FromSlash(p))
+	have, known := w.f.stats[p]
+	if errors.Is(err, fs.ErrNotExist) {
+		if known && w.c[p] != nil && !w.replaced(p) {
+			return errMoved
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !known || statOf(fi) != have {
+		return errMoved
+	}
+	return nil
+}
+
+// replaced is true when this undo itself just removed what was at p.
+func (w *writer) replaced(p string) bool {
+	return w.a[p] != nil && w.c[p] != nil && w.a[p].Kind != w.c[p].Kind
+}
+
+func (w *writer) holdsMore(p string) bool {
+	d, err := w.root.Open(filepath.FromSlash(p))
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	names, _ := d.Readdirnames(1)
+	return len(names) > 0
+}
+
+// writable clears the read-only mark, which on Windows blocks replacing a file.
+func (w *writer) writable(p string) {
+	if n := w.c[p]; runtime.GOOS == "windows" && n != nil && n.Kind == KindFile && n.Mode&0o200 == 0 {
+		w.root.Chmod(filepath.FromSlash(p), 0o600)
+	}
+}
+
+func (w *writer) temp(p string) string {
+	return filepath.FromSlash(path.Join(path.Dir(p), tempPrefix+tmpName()))
+}
+
+// file writes the old content beside the target and then swaps it in, so the
+// target is always either the complete old file or the complete new one.
+func (w *writer) file(p string) (err error) {
+	e, tmp := w.a[p], w.temp(p)
+	out, err := w.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			w.root.Remove(tmp)
+		}
+	}()
+	err = w.f.st.writeTo(e.Hash, out)
+	if err == nil && syncEachFile {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	crashPoint("undo-temp")
+	mt := time.Unix(0, e.MTime)
+	if err := w.root.Chtimes(tmp, mt, mt); err != nil {
+		return err
+	}
+	if err := w.root.Chmod(tmp, fileMode(e.Mode)); err != nil {
+		return err
+	}
+	if err := w.unchanged(p); err != nil {
+		return err
+	}
+	w.writable(p)
+	return w.root.Rename(tmp, filepath.FromSlash(p))
+}
+
+func (w *writer) link(p string) error {
+	if err := w.unchanged(p); err != nil {
+		return err
+	}
+	tmp := w.temp(p)
+	if err := w.root.Symlink(w.a[p].Link, tmp); err != nil {
+		if runtime.GOOS == "windows" && strings.Contains(err.Error(), "privilege") {
+			return errors.New("Windows only allows links when Developer Mode is on")
+		}
+		return err
+	}
+	if err := w.root.Rename(tmp, filepath.FromSlash(p)); err != nil {
+		w.root.Remove(tmp)
+		return err
+	}
+	return nil
+}
