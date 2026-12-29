@@ -20,13 +20,32 @@ Think of save points in a game. UndoBox saves your folder before the agent acts.
 
 ## Get it
 
-There is no ready-made download yet. To build it you need [Go](https://go.dev/dl/) 1.26 or newer, and on Linux also a C compiler and `libgtk-3-dev libwebkit2gtk-4.1-dev`. On a Mac you need Apple's command line tools.
+**[Download the newest version](https://github.com/mevinuu08/undobox/releases/latest)**
+
+| Your computer | File | Then |
+|---|---|---|
+| **Windows** 10 or 11 | `undobox-…-windows-x64.zip` | Unpack it to a folder that can stay there, such as `Documents\UndoBox`. Open `UndoBoxApp`. |
+| **Mac**, macOS 12 or newer, any chip | `undobox-…-mac.zip` | Unpack it and drag **UndoBox** to **Applications** before you open it. |
+| **Linux**, Ubuntu 22.04, Debian 12 or newer | `undobox-…-linux-x64.tar.gz` (`arm64` for ARM) | Unpack it and run `./install.sh` inside it. |
+
+**Windows and Mac will warn you the first time.** Microsoft and Apple have not checked this app, so they do not know it.
+
+- Windows: choose **More info**, then **Run anyway**.
+- Mac: close the warning, open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**.
+
+If you would rather not trust a ready-made file, build it yourself (see below). `SHA256SUMS.txt` on the download page lets you check that a file arrived unchanged.
+
+The commands further down need `undobox` in your terminal. Linux has it after `install.sh`. On Windows it is `undobox.exe` in the unpacked folder. On a Mac it is `/Applications/UndoBox.app/Contents/MacOS/undobox`.
+
+### Build it yourself
+
+You need [Go](https://go.dev/dl/) 1.26 or newer. On Linux you also need a C compiler and `libgtk-3-dev libwebkit2gtk-4.1-dev`, and on a Mac Apple's command line tools.
 
 ```bash
 ./scripts/package.sh
 ```
 
-The result is in the `dist` folder. On Linux, unpack the `.tar.gz` and run `./install.sh` inside it.
+The result is in the `dist` folder.
 
 ## Use it
 

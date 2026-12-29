@@ -91,23 +91,64 @@ jobs:
         with:
           go-version-file: go.mod
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev
       - run: ./scripts/package.sh
-      - name: The window opens and stays open
-        run: |
-          export UNDOBOX_HOME="$RUNNER_TEMP/undobox-home"
-          case "$RUNNER_OS" in
-            Linux) xvfb-run -a dist/undobox-*/UndoBoxApp & ;;
-            macOS) dist/UndoBox.app/Contents/MacOS/UndoBoxApp & ;;
-            Windows) dist/undobox-*/UndoBoxApp.exe & ;;
-          esac
-          pid=$!
-          sleep 15
-          kill -0 $pid
-          kill $pid || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: undobox-${{ matrix.os }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+          if-no-files-found: error
+
+  # Each download is used on a machine that has never seen the source build.
+  download:
+    needs: app
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: ubuntu-22.04, built: ubuntu-24.04}
+          - {on: ubuntu-22.04-arm, built: ubuntu-24.04-arm}
+          - {on: windows-latest, built: windows-latest}
+          - {on: macos-latest, built: macos-latest}
+          - {on: macos-15-intel, built: macos-latest}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: undobox-${{ matrix.built }}
+          path: dist
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-0 xvfb
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./scripts/test-package.sh dist/undobox-*
+
+  # For a tag such as v0.1.0, and only if everything above passed: a draft
+  # release. A person looks at it and publishes it.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, security, copy-on-write-linux, download]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          grep -q "Version = \"${TAG#v}\"" internal/core/config.go
+          cd dist
+          test "$(ls | wc -l)" = 4
+          sha256sum * | tee SHA256SUMS.txt
+          gh release create "$TAG" --draft --verify-tag --title "UndoBox ${TAG#v}" --notes-file ../docs/release-notes.md *

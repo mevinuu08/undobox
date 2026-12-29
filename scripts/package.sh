@@ -4,7 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/.*Version = "\(.*\)".*/\1/p' internal/core/config.go)
 os=$(go env GOOS) arch=$(go env GOARCH)
-name="undobox-$version-$os-$arch"
+case $os in
+darwin) name="undobox-$version-mac" ;; # runs on Apple and Intel chips
+*) name="undobox-$version-$os-${arch/amd64/x64}" ;;
+esac
 rm -rf dist
 mkdir -p "dist/$name"
 cli() { CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$1" ./cmd/undobox; }
@@ -19,8 +22,15 @@ linux)
 darwin)
   app="dist/UndoBox.app/Contents"
   mkdir -p "$app/MacOS" "$app/Resources"
-  cli "$app/MacOS/undobox"
-  CGO_LDFLAGS="-framework UniformTypeIdentifiers" go build -trimpath -tags desktop,production -ldflags "-s -w" -o "$app/MacOS/UndoBoxApp" ./cmd/undobox-app
+  export MACOSX_DEPLOYMENT_TARGET=12.0 CGO_LDFLAGS="-framework UniformTypeIdentifiers"
+  for a in arm64 amd64; do
+    GOARCH=$a cli "dist/undobox-$a"
+    CGO_ENABLED=1 GOARCH=$a go build -trimpath -tags desktop,production -ldflags "-s -w" -o "dist/UndoBoxApp-$a" ./cmd/undobox-app
+  done
+  for b in undobox UndoBoxApp; do
+    lipo -create -output "$app/MacOS/$b" "dist/$b-arm64" "dist/$b-amd64"
+    rm "dist/$b-arm64" "dist/$b-amd64"
+  done
   sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Info.plist"
   cp LICENSE THIRD-PARTY.md "$app/Resources/"
   set=dist/icon.iconset
