@@ -92,6 +92,8 @@ Measured on a small 4-core ARM Linux server with a slow disk (about 100 MB per s
 | Undo after **everything** was deleted | 5.0 seconds |
 | Space for the saved copy | 196 MB, 61% of the folder |
 
+On GitHub's test machines, undoing the same deletion took 49 seconds on Windows and 14 seconds on a Mac. A plain copy of the folder took 60 and 30 seconds there. Most of that time goes into making sure the files are really on the disk.
+
 Every restored file matched the original.
 
 Run it yourself: `go run ./scripts/measure`
