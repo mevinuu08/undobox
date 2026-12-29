@@ -66,6 +66,8 @@ func (f *Folder) Preview(target int, prog Progress) (*Plan, error) {
 		return nil, ErrPending
 	}
 	f.openRoot()
+	f.keep = true
+	defer func() { f.keep = false }()
 	now, _, err := f.save(false, prog)
 	if err != nil {
 		return nil, err
@@ -222,6 +224,8 @@ func (f *Folder) Look(prog Progress) (*Snap, *Report, error) {
 	}
 	defer l.Close()
 	f.openRoot()
+	f.keep = true
+	defer func() { f.keep = false }()
 	return f.save(false, prog)
 }
 

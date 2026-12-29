@@ -88,6 +88,8 @@ func (f *Folder) Undo(p *Plan, ids []int, prog Progress) (*Result, error) {
 	if f.pending() != nil {
 		return nil, ErrPending
 	}
+	f.keep = true
+	defer func() { f.keep = false }()
 	before, _, err := f.save(false, nil)
 	if err != nil {
 		return nil, fmt.Errorf("nothing was undone, because the folder could not be saved first: %w", err)
@@ -127,6 +129,14 @@ func (f *Folder) Undo(p *Plan, ids []int, prog Progress) (*Result, error) {
 	}
 	if len(sel) == 0 {
 		return res, nil
+	}
+	// Another program may have cleaned up since the preview.
+	t, err := readTimeline(f.tlPath())
+	if err != nil {
+		return nil, err
+	}
+	if t.index(p.Target.ID) < 0 {
+		return nil, errors.New("that saved point was cleaned up in the meantime; nothing was changed")
 	}
 	j := &journal{Target: p.Target.ID, Before: before.ID,
 		Act: Activity{ID: tmpName(), Kind: "undo", Begin: before.ID, Time: time.Now()}}
@@ -281,6 +291,8 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 	if j == nil {
 		return nil, errors.New("there is no interrupted undo here")
 	}
+	f.keep = true
+	defer func() { f.keep = false }()
 	now, _, err := f.save(false, nil)
 	if err != nil {
 		return nil, err

@@ -145,6 +145,7 @@ type Folder struct {
 	dir   string
 	st    *store
 	stats map[string]fstat // from the latest scan
+	keep  bool             // do not clean up: an undo is being prepared or carried out
 	temps []string         // leftovers of an interrupted undo, seen by the latest scan
 }
 

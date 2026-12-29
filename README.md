@@ -63,6 +63,7 @@ undobox run -- codex
 Please read this part.
 
 - **Only files, only in protected folders.** It cannot take back sent emails, pushed code, online databases, or anything outside the folder. A local database file is saved like any other file, but if a program was writing to it at that moment, the copy may be incomplete.
+- **It cannot tell who typed.** Edits you make in the folder *while* an agent is working count as the agent's. They show up in the preview, so look there before you confirm.
 - **It is not a backup.** Saved copies are on the same computer. If the disk breaks, they are gone too.
 - **An agent could delete the saved copies.** It runs with your user account, so nothing on the computer can fully stop it. UndoBox keeps the copies outside your folder and makes them read-only, so an accidental `rm -rf` fails. That does not stop a program that tries on purpose.
 - **Saved copies are not encrypted.** They contain everything in the folder, passwords too. Only your user account can read them.

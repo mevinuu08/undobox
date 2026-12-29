@@ -321,7 +321,7 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	if len(s.todo) > 0 || len(s.old) != len(cache) {
 		f.writeCache(cache, t0)
 	}
-	if rep.New {
+	if rep.New && !f.keep {
 		if err := f.tidy(t, false); err != nil {
 			return nil, nil, err
 		}

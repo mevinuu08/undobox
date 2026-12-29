@@ -205,3 +205,32 @@ func TestShowHidesTricks(t *testing.T) {
 		}
 	}
 }
+
+// Going back to an old point must not make clean-up remove that very point.
+func TestOldPointSurvivesItsOwnUndo(t *testing.T) {
+	f, dir := testFolder(t)
+	write(t, dir, "a.txt", "old")
+	first, _, err := f.Save(false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "a.txt", "new")
+	f.Save(false, nil)
+	age(t, f, func(int) time.Duration { return 40 * 24 * time.Hour })
+	stamp := filepath.Join(f.dir, "tidy.stamp")
+	os.WriteFile(stamp, nil, 0o600)
+	long := time.Now().Add(-48 * time.Hour)
+	os.Chtimes(stamp, long, long)
+	write(t, dir, "a.txt", "newest")
+	p, err := f.Preview(first.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "other.txt", "x")
+	if _, err := f.Undo(p, []int{0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(b) != "old" {
+		t.Errorf("a.txt is %q", b)
+	}
+}
