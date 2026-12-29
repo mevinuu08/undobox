@@ -113,37 +113,49 @@ func (s *store) walk(h Hash, prefix string, fn func(p string, e *Entry)) error {
 }
 
 // renames pairs a file that vanished with a new one that has the same content.
-// It returns new path by old path.
-func renames(cs []change) map[string]string {
-	gone, made := map[Hash][]string{}, map[Hash][]string{}
+// It returns new path by old path. A file that changed later, perhaps by the
+// person's own hand, is never paired with one that did not: the agent may have
+// deleted one copy, and the person made another.
+func renames(cs []change, later map[string]bool) map[string]string {
+	type key struct {
+		hash  Hash
+		later bool
+	}
+	gone, made := map[key][]string{}, map[key][]string{}
 	for _, c := range cs {
 		if c.new == nil && c.old.Kind == KindFile && c.old.Size > 0 {
-			gone[c.old.Hash] = append(gone[c.old.Hash], c.path)
+			k := key{c.old.Hash, later[c.path]}
+			gone[k] = append(gone[k], c.path)
 		}
 		if c.old == nil && c.new.Kind == KindFile && c.new.Size > 0 {
-			made[c.new.Hash] = append(made[c.new.Hash], c.path)
+			k := key{c.new.Hash, later[c.path]}
+			made[k] = append(made[k], c.path)
 		}
 	}
 	out := map[string]string{}
-	for h, from := range gone {
-		to := made[h]
+	for k, from := range gone {
+		to := made[k]
+		if len(to) == 0 {
+			continue
+		}
 		used := make([]bool, len(to))
-		pair := func(match func(a, b string) bool) {
+		// The same name in another folder fits best, then the same folder.
+		for _, part := range []func(string) string{path.Base, path.Dir, func(string) string { return "" }} {
+			free := map[string][]int{}
+			for i, t := range to {
+				if !used[i] {
+					free[part(t)] = append(free[part(t)], i)
+				}
+			}
 			for _, f := range from {
 				if _, ok := out[f]; ok {
 					continue
 				}
-				for i, t := range to {
-					if !used[i] && match(f, t) {
-						used[i], out[f] = true, t
-						break
-					}
+				if l := free[part(f)]; len(l) > 0 {
+					out[f], used[l[0]], free[part(f)] = to[l[0]], true, l[1:]
 				}
 			}
 		}
-		pair(func(a, b string) bool { return path.Base(a) == path.Base(b) })
-		pair(func(a, b string) bool { return path.Dir(a) == path.Dir(b) })
-		pair(func(a, b string) bool { return true })
 	}
 	return out
 }
@@ -160,7 +172,7 @@ type Counts struct {
 func (c Counts) None() bool { return c == Counts{} }
 
 func count(cs []change) (n Counts) {
-	ren := renames(cs)
+	ren := renames(cs, nil)
 	n.Renamed = len(ren)
 	n.Added, n.Deleted = -len(ren), -len(ren)
 	for _, c := range cs {
@@ -197,40 +209,71 @@ type Row struct {
 	group   string
 }
 
-// owner says which activity was at work between two neighbouring snapshots.
-func (t *timeline) owner(i int) (act *Activity, unsure bool) {
-	a, b := t.Snaps[i].ID, t.Snaps[i+1].ID
-	for _, x := range t.Acts {
-		if x.Begin > a {
-			continue
-		}
-		ok, un := x.End >= b, false
-		if x.End == 0 {
-			ok = t.running(x)
-			if !ok && x.Begin == a {
-				ok, un = true, true
+// claim is an activity that was at work between two neighbouring snapshots. It
+// is unsure if its end was never seen.
+type claim struct {
+	act    *Activity
+	unsure bool
+}
+
+// known is true if this was not the person's own work.
+func (c claim) known() bool { return c.act != nil && !c.unsure }
+
+// lost is how long after its start a tool call whose end was never seen may
+// still be blamed for a change. Such a call was mostly refused by the person,
+// and what comes hours later is not its work.
+const lost = 15 * time.Minute
+
+// owners says who was at work after each snapshot, up to the next one.
+func (t *timeline) owners() []claim {
+	out := make([]claim, len(t.Snaps))
+	at := func(id int) int { return sort.Search(len(t.Snaps), func(i int) bool { return t.Snaps[i].ID >= id }) }
+	last := len(t.Snaps) - 1
+	take := func(from, to int, x *Activity, unsure bool) {
+		for i := from; i < to; i++ {
+			// Who was seen to finish counts more than who was not, and a tool
+			// call says more than the command it ran under.
+			c := &out[i]
+			if c.act == nil || c.unsure && !unsure || c.unsure == unsure && c.act.Kind == "run" && x.Kind != "run" {
+				*c = claim{x, unsure}
 			}
 		}
-		// A tool call says more than the command it ran under.
-		if ok && (act == nil || act.Kind == "run" && x.Kind != "run") {
-			act, unsure = x, un
+	}
+	for _, x := range t.Acts {
+		from := at(x.Begin)
+		switch {
+		case x.End != 0:
+			take(from, at(x.End+1)-1, x, false)
+		case t.running(x):
+			take(from, last, x, false)
+		default:
+			if x.Seen > x.Begin {
+				seen := at(x.Seen+1) - 1
+				take(from, seen, x, false)
+				from = seen
+			} else if from <= last && t.Snaps[from].ID != x.Begin {
+				continue
+			}
+			if from < last && (x.Kind == "run" || t.Snaps[from+1].Time.Sub(x.Time) < lost) {
+				take(from, from+1, x, true)
+			}
 		}
 	}
-	return act, unsure
+	return out
 }
 
 const burst = 60 * time.Second
 
 func (t *timeline) rows() []Row {
 	var rows []Row
+	own := t.owners()
 	for i := 0; i+1 < len(t.Snaps); i++ {
 		a, b := &t.Snaps[i], &t.Snaps[i+1]
 		if a.Root == b.Root && a.Mode == b.Mode {
 			continue
 		}
 		r := Row{From: a.ID, To: b.ID, Time: b.Time, Until: b.Time, Kind: "unknown", group: "?"}
-		act, unsure := t.owner(i)
-		if act != nil {
+		if act, unsure := own[i].act, own[i].unsure; act != nil {
 			r.Kind, r.Agent, r.Unsure, r.group = act.Kind, act.Agent, unsure, act.ID
 			r.Running = t.running(act)
 			if act.Group != "" {

@@ -16,7 +16,7 @@ import (
 
 const (
 	AppName = "UndoBox"
-	Version = "0.1.0"
+	Version = "0.2.0"
 	EnvHome = "UNDOBOX_HOME"
 )
 
@@ -245,29 +245,9 @@ var notSlug = regexp.MustCompile(`[^A-Za-z0-9]+`)
 // Protect adds a folder. It refuses places that are too broad to be useful.
 func Protect(path string, background bool, skip []string) (FolderConf, error) {
 	var out FolderConf
-	p := realPath(path)
-	fi, err := os.Stat(p)
-	if err != nil {
-		return out, fmt.Errorf("cannot open %s: %w", path, err)
-	}
-	if !fi.IsDir() {
-		return out, fmt.Errorf("%s is a file; choose the folder that holds it", path)
-	}
-	if !utf8.ValidString(p) {
-		return out, fmt.Errorf("the name of %s holds bytes that are not text, which UndoBox cannot keep in its settings; rename the folder first", Show(path))
-	}
-	if filepath.Dir(p) == p {
-		return out, errors.New("the whole disk is too much to protect; choose the folder your agent works in")
-	}
-	if h, err := os.UserHomeDir(); err == nil && within(realPath(h), p) {
-		return out, errors.New("your whole home folder is too much to protect; choose the folder your agent works in")
-	}
-	home, err := ensureHome()
+	p, home, err := checkPlace(path)
 	if err != nil {
 		return out, err
-	}
-	if rh := realPath(home); within(rh, p) || within(p, rh) {
-		return out, fmt.Errorf("%s keeps its saved copies in %s, so that place cannot be protected", AppName, home)
 	}
 	for _, s := range skip {
 		if _, err := filepath.Match(s, "x"); err != nil {
@@ -291,10 +271,121 @@ func Protect(path string, background bool, skip []string) (FolderConf, error) {
 		sum := sha256.Sum256([]byte(p))
 		out = FolderConf{ID: fmt.Sprintf("%s-%x", slug, sum[:5]), Path: p, Background: background, Skip: skip, Added: time.Now()}
 		out.ID = strings.TrimPrefix(out.ID, "-")
+		for n, id := 2, out.ID; c.has(out.ID); n++ { // held by a folder that was here before it moved
+			out.ID = fmt.Sprintf("%s-%d", id, n)
+		}
 		c.Folders = append(c.Folders, out)
 		return os.MkdirAll(filepath.Join(home, "folders", out.ID), 0o700)
 	})
 	return out, err
+}
+
+// checkPlace tells whether a folder can be protected, and spells its path in full.
+func checkPlace(path string) (p, home string, err error) {
+	p = realPath(path)
+	fi, err := os.Stat(p)
+	if err != nil {
+		return "", "", fmt.Errorf("cannot open %s: %w", path, err)
+	}
+	if !fi.IsDir() {
+		return "", "", fmt.Errorf("%s is a file; choose the folder that holds it", path)
+	}
+	if !utf8.ValidString(p) {
+		return "", "", fmt.Errorf("the name of %s holds bytes that are not text, which UndoBox cannot keep in its settings; rename the folder first", Show(path))
+	}
+	if filepath.Dir(p) == p {
+		return "", "", errors.New("the whole disk is too much to protect; choose the folder your agent works in")
+	}
+	if h, err := os.UserHomeDir(); err == nil && within(realPath(h), p) {
+		return "", "", errors.New("your whole home folder is too much to protect; choose the folder your agent works in")
+	}
+	home, err = ensureHome()
+	if err != nil {
+		return "", "", err
+	}
+	if rh := realPath(home); within(rh, p) || within(p, rh) {
+		return "", "", fmt.Errorf("%s keeps its saved copies in %s, so that place cannot be protected", AppName, home)
+	}
+	return p, home, nil
+}
+
+// Moved tells UndoBox that a protected folder was moved or renamed, so that
+// its history goes on in the new place.
+func Moved(id, path string) (FolderConf, error) {
+	var out FolderConf
+	p, _, err := checkPlace(path)
+	if err != nil {
+		return out, err
+	}
+	c, err := LoadConfig()
+	if err != nil {
+		return out, err
+	}
+	f, err := OpenFolder(c, id)
+	if err != nil {
+		return out, err
+	}
+	defer f.Close()
+	f.Wait = 10 * time.Second
+	l, err := f.lock()
+	if err != nil {
+		return out, err
+	}
+	defer l.Close()
+	if f.pending() != nil {
+		return out, errors.New("an undo was interrupted in this folder; finish or cancel it first")
+	}
+	if _, err := os.Lstat(f.Conf.Path); err == nil && p != f.Conf.Path {
+		return out, fmt.Errorf("%s is still there; to protect %s as well, add it as a folder of its own", f.Conf.Path, p)
+	}
+	if err := f.looksLike(p); err != nil {
+		return out, err
+	}
+	err = EditConfig(func(c *Config) error {
+		if o := c.FolderFor(p); o != nil && o.ID != id {
+			return fmt.Errorf("%s is already protected as part of %s", p, o.Path)
+		}
+		for i := range c.Folders {
+			if c.Folders[i].ID == id {
+				c.Folders[i].Path = p
+				out = c.Folders[i]
+				return nil
+			}
+		}
+		return ErrForgotten
+	})
+	return out, err
+}
+
+// looksLike refuses a folder that holds nothing of what was saved: choosing
+// the wrong one would record everything as deleted.
+func (f *Folder) looksLike(dir string) error {
+	t, err := readTimeline(f.tlPath())
+	if err != nil {
+		return err
+	}
+	if err := f.st.load(); err != nil {
+		return err
+	}
+	for i := len(t.Snaps) - 1; i >= 0; i-- {
+		if t.Snaps[i].Gone {
+			continue
+		}
+		es, err := f.st.tree(t.Snaps[i].root())
+		if err != nil {
+			return err
+		}
+		for _, e := range es {
+			if _, err := os.Lstat(filepath.Join(dir, e.Name)); err == nil {
+				return nil
+			}
+		}
+		if len(es) > 0 {
+			return fmt.Errorf("%s holds nothing of what was saved, so it does not seem to be the moved folder", dir)
+		}
+		break
+	}
+	return nil
 }
 
 // Forget stops protecting a folder and deletes its saved copies. The folder

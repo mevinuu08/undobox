@@ -79,7 +79,7 @@ func FuzzTimeline(f *testing.F) {
 			return
 		}
 		tl.rows()
-		tl.thin(tl.Snaps[len(tl.Snaps)-1].Time)
+		tl.thin(tl.Snaps[len(tl.Snaps)-1].Time, func(a, b *Snap) bool { return a.ID%2 == 0 })
 		tl.drop(tl.Snaps[len(tl.Snaps)-1].Time)
 	})
 }

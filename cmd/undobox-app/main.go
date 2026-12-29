@@ -70,10 +70,16 @@ type App struct {
 	mu   sync.Mutex
 	plan *core.Plan
 	of   string // the folder the plan belongs to
+
+	unsettled error // why this program cannot stay where it is
 }
 
 func (a *App) start(ctx context.Context) {
 	a.ctx = ctx
+	if a.unsettled = agent.Settled(); a.unsettled != nil {
+		return
+	}
+	go agent.Repair(true) // after an update or a move, use this program from now on
 	if c, err := core.LoadConfig(); err == nil {
 		for _, f := range c.Folders {
 			if f.Background {
@@ -97,6 +103,8 @@ type FolderView struct {
 	Checked    time.Time   `json:"checked"`
 	Rests      bool        `json:"rests"` // until next, after a big save
 	Next       time.Time   `json:"next"`
+	Busy       bool        `json:"busy"` // with a check that takes unusually long
+	Since      time.Time   `json:"since"`
 	Error      string      `json:"error"`
 }
 
@@ -107,6 +115,7 @@ type State struct {
 	Hook    bool         `json:"hook"`
 	Version string       `json:"version"`
 	Home    string       `json:"home"`
+	Move    string       `json:"move"` // set if the program must be moved first
 	Conf    core.Config  `json:"conf"`
 }
 
@@ -120,12 +129,17 @@ func (a *App) State() (*State, error) {
 	home, _ := core.Home()
 	s := &State{Folders: []FolderView{}, Guard: g != nil, Login: agent.AutostartOn(), Hook: agent.HookInstalled(sp),
 		Version: core.Version, Home: core.Show(home), Conf: core.Config{MaxFileMB: c.MaxFileMB, CapGB: c.CapGB, KeepDays: c.KeepDays}}
+	if a.unsettled != nil {
+		s.Move = a.unsettled.Error()
+	}
 	for _, f := range c.Folders {
 		v := FolderView{ID: f.ID, Name: core.Show(filepath.Base(f.Path)), Path: core.Show(f.Path), Background: f.Background, Glance: core.Look(f.ID, f.Path)}
 		if g != nil {
 			v.Checked, v.Error = g.Folders[f.ID].Checked, g.Folders[f.ID].Error
 			v.Next = g.Folders[f.ID].Next
 			v.Rests = time.Until(v.Next) > 0
+			v.Since = g.Folders[f.ID].Busy
+			v.Busy = !v.Since.IsZero()
 		}
 		s.Folders = append(s.Folders, v)
 	}
@@ -164,6 +178,17 @@ func (a *App) protect(p string) (string, error) {
 		return fc.ID, err
 	}
 	return fc.ID, agent.StartGuard()
+}
+
+// MovedFolder lets the person show where a protected folder went.
+func (a *App) MovedFolder(id string) error {
+	home, _ := os.UserHomeDir()
+	p, err := wr.OpenDirectoryDialog(a.ctx, wr.OpenDialogOptions{Title: "Where is the folder now?", DefaultDirectory: home})
+	if err != nil || p == "" {
+		return err
+	}
+	_, err = core.Moved(id, p)
+	return err
 }
 
 func (a *App) Forget(id string) error { return core.Forget(id) }

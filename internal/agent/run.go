@@ -59,7 +59,10 @@ func Run(f *core.Folder, name string, argv []string, begun func(*core.Report), p
 				cmd.Process.Signal(s)
 			}
 		case <-timer.C:
-			_, r, _ := f.Save(true, nil)
+			s, r, err := f.Save(true, nil)
+			if err == nil {
+				f.Saw(act, s)
+			}
 			timer.Reset(Pause(r, 0))
 		}
 	}

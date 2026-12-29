@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -62,7 +64,8 @@ type Activity struct {
 	Group string    `json:"group,omitempty"`
 	PID   int       `json:"pid,omitempty"`
 	Begin int       `json:"begin"`
-	End   int       `json:"end,omitempty"` // 0 while it is not known to have ended
+	End   int       `json:"end,omitempty"`  // 0 while it is not known to have ended
+	Seen  int       `json:"seen,omitempty"` // the latest snapshot while a command was surely still at work
 	Time  time.Time `json:"time"`
 	Exit  *int      `json:"exit,omitempty"`
 }
@@ -115,6 +118,36 @@ func readTimeline(path string) (*timeline, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.read(b)
+	return t, nil
+}
+
+// readEnd reads only the end of the log. That is enough to know the latest
+// snapshot, and stays quick when there are weeks of history.
+func readEnd(path string) (*timeline, error) {
+	const size = 64 << 10
+	f, err := os.Open(path)
+	if err != nil {
+		return readTimeline(path)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= size {
+		return readTimeline(path)
+	}
+	b := make([]byte, size)
+	if _, err := f.ReadAt(b, fi.Size()-size); err != nil {
+		return readTimeline(path)
+	}
+	_, b, _ = bytes.Cut(b, []byte("\n"))
+	t := &timeline{Next: 1, dir: filepath.Dir(path), live: map[string]bool{}}
+	if t.read(b); len(t.Snaps) == 0 {
+		return readTimeline(path)
+	}
+	return t, nil
+}
+
+func (t *timeline) read(b []byte) {
 	acts := map[string]*Activity{}
 	for len(b) > 0 {
 		var line []byte
@@ -137,7 +170,6 @@ func readTimeline(path string) (*timeline, error) {
 			}
 		}
 	}
-	return t, nil
 }
 
 func appendTimeline(path string, r tlRec) error {
@@ -163,11 +195,11 @@ func (t *timeline) rewrite(path string) error {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.Encode(tlRec{Next: t.Next})
-	for i := range t.Snaps {
-		enc.Encode(tlRec{Snap: &t.Snaps[i]})
-	}
 	for _, a := range t.Acts {
 		enc.Encode(tlRec{Act: a})
+	}
+	for i := range t.Snaps { // last, because readEnd looks for them there
+		enc.Encode(tlRec{Snap: &t.Snaps[i]})
 	}
 	return writeAtomic(path, b.Bytes(), 0o600)
 }
@@ -180,10 +212,9 @@ func (t *timeline) last() *Snap {
 }
 
 func (t *timeline) index(id int) int {
-	for i := range t.Snaps {
-		if t.Snaps[i].ID == id {
-			return i
-		}
+	i := sort.Search(len(t.Snaps), func(i int) bool { return t.Snaps[i].ID >= id })
+	if i < len(t.Snaps) && t.Snaps[i].ID == id {
+		return i
 	}
 	return -1
 }
@@ -203,6 +234,7 @@ type Folder struct {
 	cacheSeen os.FileInfo
 
 	stats map[string]fstat // from the latest scan
+	again bool             // this save repeats one that lacked room
 	keep  bool             // do not clean up: an undo is being prepared or carried out
 	temps []string         // leftovers of an interrupted undo, seen by the latest scan
 }
@@ -275,16 +307,54 @@ func (f *Folder) End(a *Activity, prog Progress) (*Report, error) {
 
 // EndByID closes an activity that another process began.
 func (f *Folder) EndByID(id string) (*Report, error) {
-	t, err := readTimeline(f.tlPath())
+	t, err := readEnd(f.tlPath())
 	if err != nil {
 		return nil, err
 	}
+	a := t.act(id)
+	if a == nil {
+		if t, err = readTimeline(f.tlPath()); err != nil {
+			return nil, err
+		}
+		a = t.act(id)
+	}
+	if a == nil || a.End != 0 {
+		return nil, nil
+	}
+	return f.End(a, nil)
+}
+
+func (t *timeline) act(id string) *Activity {
 	for _, a := range t.Acts {
-		if a.ID == short(id) && a.End == 0 {
-			return f.End(a, nil)
+		if a.ID == short(id) {
+			return a
 		}
 	}
-	return nil, nil
+	return nil
+}
+
+// HasOpen reports whether a recent activity in a folder has not ended yet.
+func HasOpen(folder, id string) bool {
+	h, err := Home()
+	if err != nil {
+		return false
+	}
+	t, err := readEnd(filepath.Join(h, "folders", folder, "timeline.jsonl"))
+	if err != nil {
+		return false
+	}
+	a := t.act(id)
+	return a != nil && a.End == 0
+}
+
+// Saw notes that a command was still at work when a snapshot was taken. If the
+// computer then loses power, what came before is known to be its work.
+func (f *Folder) Saw(a *Activity, s *Snap) error {
+	if s.ID <= max(a.Begin, a.Seen) {
+		return nil
+	}
+	a.Seen = s.ID
+	return f.logAct(a)
 }
 
 func (f *Folder) logAct(a *Activity) error {
@@ -304,6 +374,7 @@ type Glance struct {
 	Used    int64 `json:"used"`
 	Pending bool  `json:"pending"`
 	Missing bool  `json:"missing"` // the folder is not on the disk now
+	Silent  bool  `json:"silent"`  // its drive does not answer
 }
 
 func Look(id, path string) Glance {
@@ -313,7 +384,7 @@ func Look(id, path string) Glance {
 		return g
 	}
 	dir := filepath.Join(h, "folders", id)
-	if t, err := readTimeline(filepath.Join(dir, "timeline.jsonl")); err == nil {
+	if t, err := readEnd(filepath.Join(dir, "timeline.jsonl")); err == nil {
 		g.Last = t.last()
 	}
 	for _, d := range []string{"packs", "objects"} {
@@ -326,7 +397,36 @@ func Look(id, path string) Glance {
 	}
 	_, err = os.Stat(filepath.Join(dir, "undo.journal"))
 	g.Pending = err == nil
-	_, err = os.Stat(path)
-	g.Missing = errors.Is(err, os.ErrNotExist)
+	g.Missing, g.Silent = missing(path, os.Stat)
 	return g
+}
+
+type looking struct {
+	done chan struct{}
+	gone bool
+}
+
+var looks sync.Map // path to *looking, while it goes on
+
+// missing looks whether a folder is there. A network drive that is cut off can
+// block for ever, so it gives up after a second, and does not ask again until
+// the first question is answered.
+func missing(path string, stat func(string) (os.FileInfo, error)) (gone, silent bool) {
+	l := &looking{done: make(chan struct{})}
+	if old, busy := looks.LoadOrStore(path, l); busy {
+		l = old.(*looking)
+	} else {
+		go func() {
+			_, err := stat(path)
+			l.gone = errors.Is(err, os.ErrNotExist)
+			looks.Delete(path)
+			close(l.done)
+		}()
+	}
+	select {
+	case <-l.done:
+		return l.gone, false
+	case <-time.After(time.Second):
+		return false, true
+	}
 }

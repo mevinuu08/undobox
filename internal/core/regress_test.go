@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -255,6 +256,68 @@ func TestTornFileIsRestoredAgain(t *testing.T) {
 	for name, want := range map[string]string{"torn.txt": "good content", "mine.txt": "written since"} {
 		if b, _ := os.ReadFile(filepath.Join(dir, name)); string(b) != want {
 			t.Errorf("%s holds %q", name, b)
+		}
+	}
+}
+
+// A renamed folder keeps its history, and its old place can be used again.
+func TestMovedFolder(t *testing.T) {
+	f, dir := testFolder(t)
+	write(t, dir, "a.txt", "one")
+	first := save(t, f)
+	write(t, dir, "a.txt", "two!")
+	save(t, f)
+	id, to := f.Conf.ID, dir+"-new"
+	if _, err := Moved(id, t.TempDir()); err == nil {
+		t.Error("accepted while the folder is still there")
+	}
+	if err := os.Rename(dir, to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Moved(id, t.TempDir()); err == nil {
+		t.Error("accepted a folder that holds none of the files")
+	}
+	fc, err := Moved(id, to)
+	if err != nil || fc.ID != id {
+		t.Fatal(fc, err)
+	}
+	c, _ := LoadConfig()
+	if f, err = OpenFolder(c, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := undoAll(t, f, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(to, "a.txt")); string(b) != "one" {
+		t.Errorf("holds %q", b)
+	}
+	os.Mkdir(dir, 0o755)
+	again, err := Protect(dir, false, nil)
+	if err != nil || again.ID == id {
+		t.Error("the new folder in the old place shares the saved copies of the moved one:", again.ID, err)
+	}
+}
+
+// A drive that does not answer must not freeze the window.
+func TestSilentDrive(t *testing.T) {
+	answer, asked := make(chan struct{}), atomic.Int32{}
+	hang := func(string) (os.FileInfo, error) { asked.Add(1); <-answer; return nil, os.ErrNotExist }
+	t0 := time.Now()
+	for range 3 {
+		if gone, silent := missing("x", hang); gone || !silent {
+			t.Error(gone, silent)
+		}
+	}
+	if d := time.Since(t0); d > 10*time.Second || asked.Load() != 1 {
+		t.Error(d, asked.Load())
+	}
+	close(answer)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if gone, silent := missing("x", os.Stat); gone && !silent {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("never recovered")
 		}
 	}
 }

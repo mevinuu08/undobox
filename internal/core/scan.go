@@ -44,6 +44,7 @@ type node struct {
 	st   fstat
 	rel  string // with forward slashes
 	kids []*node
+	full Hash // its content, if there was no room to save it
 }
 
 // Progress is told how many files are done, and how many need saving.
@@ -66,6 +67,9 @@ type Report struct {
 	Unsaved    []Unsaved
 	Unstable   []string // saved while something was still writing to them
 	Took       time.Duration
+	Trouble    string // the save worked, but cleaning up old copies did not
+
+	refused []int64 // sizes of the files there was no room for
 }
 
 var ErrAway = errors.New("the folder is not there right now (is its drive connected?)")
@@ -249,6 +253,11 @@ func (s *scanner) file(n *node, fi fs.FileInfo) {
 		(n.st.ctime != 0 || n.st.mtime < s.oldTime) && s.f.st.has(c.hash) {
 		n.e.Hash = c.hash
 		return
+	} else if ok && c.fstat == n.st && max(n.st.ctime, 0) < s.oldTime && (n.st.ctime != 0 || n.st.mtime < s.oldTime) &&
+		n.st.size > s.f.st.room.Load() {
+		n.full = c.hash // it did not fit last time, and does not now: no need to read it all again
+		unsaved(n, 'f', noteRoom)
+		return
 	}
 	s.mu.Lock()
 	s.todo = append(s.todo, n)
@@ -302,7 +311,7 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	} else if !c.has(f.Conf.ID) {
 		return nil, nil, ErrForgotten // meanwhile, by another program
 	}
-	t, err := readTimeline(f.tlPath())
+	t, err := readEnd(f.tlPath())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -326,8 +335,7 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 
 	room := f.Conf0.CapGB<<30 - f.st.used
 	if free, total, err := freeSpace(f.dir); err == nil {
-		// Never fill the disk: leave 2 GB, or a twentieth of a small disk.
-		room = min(room, free-min(2<<30, total/20))
+		room = min(room, free-diskReserve(total)) // never fill the disk
 	}
 	if err := f.st.begin(max(room, 0)); err != nil {
 		return nil, nil, err
@@ -368,10 +376,10 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	if last := t.last(); last != nil && !gone && !last.Gone && last.Mode == root.e.Mode && len(s.todo) == 0 {
 		files := 0
 		if f.unchanged(root, last.root(), rep, &files) && files == len(s.old) {
-			rep.Snap, rep.Took = *last, time.Since(t0)
-			return last, rep, nil
+			snap := *last
+			return f.finish(&snap, rep, t0, auto, prog)
 		}
-		rep.Unsaved = nil
+		rep.Unsaved, rep.refused = nil, nil
 	}
 	f.storeFiles(s, rep, prog)
 
@@ -400,13 +408,37 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	if len(s.todo) > 0 || len(s.old) != len(cache) {
 		f.writeCache(cache, t0)
 	}
-	if rep.New && !f.keep {
-		if err := f.tidy(t, false); err != nil {
-			return nil, nil, err
+	return f.finish(&snap, rep, t0, auto, prog)
+}
+
+// finish cleans up after a save. If that made room for files that did not fit,
+// they are saved after all.
+func (f *Folder) finish(snap *Snap, rep *Report, t0 time.Time, auto bool, prog Progress) (*Snap, *Report, error) {
+	if (rep.New || len(rep.refused) > 0) && !f.keep {
+		freed, err := f.tidy(false, rep.refused)
+		if err != nil { // this save is safe all the same
+			rep.Trouble = "old saved copies could not be cleaned up: " + err.Error()
+		} else if freed && len(rep.refused) > 0 && !f.again {
+			f.again = true
+			s2, r2, err := f.save(auto, prog)
+			f.again = false
+			if err == nil {
+				r2.New, r2.First, r2.WasUnsaved = r2.New || rep.New, rep.First, rep.WasUnsaved
+				r2.NewBytes += rep.NewBytes
+				r2.Took = time.Since(t0)
+				return s2, r2, nil
+			}
 		}
 	}
-	rep.Snap, rep.Took = snap, time.Since(t0)
-	return &snap, rep, nil
+	rep.Snap, rep.Took = *snap, time.Since(t0)
+	return snap, rep, nil
+}
+
+func (r *Report) unsaved(n *node) {
+	r.Unsaved = append(r.Unsaved, Unsaved{Path: n.rel, Reason: n.e.Note, Size: n.e.Size, Dir: n.e.Was == 'd'})
+	if n.e.Note == noteRoom {
+		r.refused = append(r.refused, n.e.Size)
+	}
 }
 
 // storeFiles reads and stores every file that is new or may have changed.
@@ -448,6 +480,7 @@ func (f *Folder) storeFiles(s *scanner, rep *Report, prog Progress) {
 				s.mu.Unlock()
 			}
 		case errors.Is(err, errNoRoom):
+			n.full = sf.hash
 			unsaved(n, 'f', noteRoom)
 		case errors.Is(err, fs.ErrNotExist):
 			n.e.Kind = 0 // deleted before we could read it
@@ -498,7 +531,10 @@ func (f *Folder) unchanged(n *node, h Hash, rep *Report, files *int) bool {
 		case KindFile:
 			*files++
 		case KindUnsaved:
-			rep.Unsaved = append(rep.Unsaved, Unsaved{Path: k.rel, Reason: k.e.Note, Size: k.e.Size, Dir: k.e.Was == 'd'})
+			if k.full != (Hash{}) {
+				*files++
+			}
+			rep.unsaved(k)
 		}
 		if f.keep {
 			f.stats[k.rel] = k.st
@@ -535,7 +571,10 @@ func (f *Folder) buildTree(n *node, snap *Snap, rep *Report, cache map[string]ca
 			}
 		case KindUnsaved:
 			snap.Unsaved++
-			rep.Unsaved = append(rep.Unsaved, Unsaved{Path: k.rel, Reason: k.e.Note, Size: k.e.Size, Dir: k.e.Was == 'd'})
+			if k.full != (Hash{}) && k.st != (fstat{}) {
+				cache[k.rel] = cached{k.st, k.full}
+			}
+			rep.unsaved(k)
 		}
 		f.stats[k.rel] = k.st
 		es = append(es, k.e)

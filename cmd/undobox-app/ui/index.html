@@ -34,6 +34,7 @@
       <button type="button" id="forget-open" class="quiet">Stop protecting</button>
     </header>
     <p id="status" role="status"></p>
+    <button type="button" id="moved" hidden>I moved or renamed it…</button>
     <button type="button" id="unsaved-open" class="notice" hidden></button>
     <div id="pending" class="notice" hidden>
       <p>The last undo was interrupted. Nothing is lost.</p>
@@ -75,6 +76,15 @@
   <form method="dialog">
     <button value="cancel" autofocus>Keep protecting</button>
     <button type="button" id="forget-go" class="danger">Delete saved copies</button>
+  </form>
+</dialog>
+
+<dialog id="ask-login" aria-labelledby="ask-login-title">
+  <h2 id="ask-login-title">Keep it protected after a restart?</h2>
+  <p>UndoBox saves changes only while its background check runs. It can start by itself when you log in. It shows no window and needs little power.</p>
+  <form method="dialog">
+    <button value="no">Not now</button>
+    <button value="yes" class="primary" autofocus>Start when I log in</button>
   </form>
 </dialog>
 

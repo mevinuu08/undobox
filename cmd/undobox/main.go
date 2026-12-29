@@ -38,6 +38,7 @@ More
   undobox settings [NAME VALUE]   max-file-mb, cap-gb, keep-days
   undobox clean                   remove old saved copies now
   undobox check                   test that all saved copies are readable
+  undobox moved OLD NEW           you moved or renamed a protected folder
   undobox forget [FOLDER]         stop protecting and delete the saved copies
 
 Useful options for undo
@@ -131,6 +132,8 @@ func run(args []string) error {
 		return settings(args)
 	case "clean", "check":
 		return maintain(cmd, args)
+	case "moved":
+		return moved(args)
 	case "forget":
 		return forget(args)
 	}
@@ -207,6 +210,9 @@ func folder(words []string) (*core.Folder, error) {
 }
 
 func sayUnsaved(rep *core.Report) {
+	if rep.Trouble != "" {
+		fmt.Fprintln(os.Stderr, "Warning:", rep.Trouble)
+	}
 	if len(rep.Unsaved) == 0 {
 		return
 	}
@@ -251,8 +257,11 @@ func protect(args []string) error {
 		if err := agent.StartGuard(); err != nil {
 			return fmt.Errorf("the background check could not start: %w", err)
 		}
-		fmt.Println("The background check is on. It saves changes every few seconds until you restart the computer.")
-		if !agent.AutostartOn() {
+		agent.Repair(false)
+		if agent.AutostartOn() {
+			fmt.Println("The background check is on. It saves changes every few seconds.")
+		} else {
+			fmt.Println("The background check is on. It saves changes every few seconds until you restart the computer.")
 			fmt.Println("To keep it on after a restart: undobox login on")
 		}
 	}
@@ -725,6 +734,13 @@ func status() error {
 	fmt.Printf("Saved copies:      %s (not encrypted; only your user account can read them)\n", core.Show(h))
 	fmt.Printf("Background check:  %s (starts at login: %s)\n", onoff[g != nil], onoff[agent.AutostartOn()])
 	fmt.Printf("Claude Code hook:  %s\n", onoff[agent.HookInstalled(sp)])
+	badLogin, badHook := agent.Broken()
+	if badLogin {
+		fmt.Println("  PROBLEM: UndoBox was moved, so it will not start at login. Fix it with: undobox login on")
+	}
+	if badHook {
+		fmt.Println("  PROBLEM: UndoBox was moved, so Claude Code cannot reach it. Fix it with: undobox hook install")
+	}
 	fmt.Printf("Limits:            files up to %d MB, %d GB per folder, kept %d days\n\n", c.MaxFileMB, c.CapGB, c.KeepDays)
 	if len(c.Folders) == 0 {
 		fmt.Println("No folder is protected. Start with: undobox protect FOLDER")
@@ -752,6 +768,10 @@ func status() error {
 			fmt.Println("  NOT being checked: the background check is off (undobox background on)")
 		case g.Folders[fc.ID].Error != "":
 			fmt.Println("  PROBLEM:", g.Folders[fc.ID].Error)
+		case !g.Folders[fc.ID].Busy.IsZero():
+			fmt.Printf("  PROBLEM: the check that began %s has not ended. The disk may be slow or not answering; changes are not saved until it does\n", when(g.Folders[fc.ID].Busy))
+		case g.Folders[fc.ID].Checked.IsZero():
+			fmt.Println("  The first check is running")
 		default:
 			fmt.Println("  Checked", when(g.Folders[fc.ID].Checked))
 			if n := g.Folders[fc.ID].Next; time.Until(n) > 0 {
@@ -850,6 +870,7 @@ func background(args []string) error {
 	if agent.Guard() == nil {
 		return errors.New("the background check did not start")
 	}
+	agent.Repair(false)
 	fmt.Println("The background check is on.")
 	return nil
 }
@@ -937,6 +958,30 @@ func maintain(cmd string, args []string) error {
 	if failed {
 		return exitCode(3)
 	}
+	return nil
+}
+
+func moved(args []string) error {
+	if len(args) != 2 {
+		return errors.New("use `undobox moved OLD-FOLDER NEW-FOLDER`")
+	}
+	old, err := filepath.Abs(args[0])
+	if err != nil {
+		return err
+	}
+	c, err := core.LoadConfig()
+	if err != nil {
+		return err
+	}
+	fc := c.FolderFor(old)
+	if fc == nil {
+		return fmt.Errorf("%s is not a protected folder", args[0])
+	}
+	n, err := core.Moved(fc.ID, args[1])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s is protected now, with its history from %s.\n", core.Show(n.Path), core.Show(fc.Path))
 	return nil
 }
 

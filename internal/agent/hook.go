@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,10 +66,21 @@ func Hook(in io.Reader, out io.Writer, strict bool) error {
 	if file := h.Input.File; pre && file != "" && c.FolderFor(file) == nil && firstTime("outside-"+h.Session) {
 		msgs = append(msgs, fmt.Sprintf("UndoBox does NOT protect %s, because it is outside your protected folders.", core.Show(file)))
 	}
+	if !pre { // the command may have changed to another folder meanwhile
+		for _, fc := range c.Folders {
+			if !slices.Contains(ids, fc.ID) && core.HasOpen(fc.ID, h.ToolUseID) {
+				ids = append(ids, fc.ID)
+			}
+		}
+	}
 	for _, id := range ids {
 		f, err := core.OpenFolder(c, id)
 		if err != nil {
-			return err
+			if strict && pre {
+				return err
+			}
+			msgs = append(msgs, fmt.Sprintf("UndoBox could NOT save a folder: %v", err))
+			continue // the others still count
 		}
 		f.Wait = 4 * time.Minute // Claude Code stops waiting for a hook after ten
 		if pre {
@@ -80,6 +92,9 @@ func Hook(in io.Reader, out io.Writer, strict bool) error {
 			if _, rep, err = f.Begin(a, nil); err == nil {
 				if rep.First {
 					msgs = append(msgs, fmt.Sprintf("UndoBox saved %s (%d files). Open UndoBox or run `undobox undo` to go back.", core.Show(f.Conf.Path), rep.Snap.Files))
+				}
+				if rep.Trouble != "" {
+					msgs = append(msgs, "UndoBox: "+rep.Trouble)
 				}
 				if n := len(rep.Unsaved); n > 0 && (rep.First || n > rep.WasUnsaved) {
 					msgs = append(msgs, fmt.Sprintf("UndoBox could NOT save %d item(s) in %s, for example %s (%s).", n, core.Show(f.Conf.Path), core.Show(rep.Unsaved[0].Path), rep.Unsaved[0].Reason))
@@ -295,10 +310,33 @@ func ours(group json.RawMessage) bool {
 }
 
 // HookInstalled reports whether Claude Code is set up to save before acting.
-func HookInstalled(settings string) bool {
+func HookInstalled(settings string) bool { return hookGroup(settings) != nil }
+
+// HookProgram is the program that the installed hook starts, if there is one.
+func HookProgram(settings string) (path string, strict bool) {
+	var g struct {
+		Hooks []struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"hooks"`
+	}
+	json.Unmarshal(hookGroup(settings), &g)
+	for _, h := range g.Hooks {
+		if len(h.Args) > 0 {
+			return h.Command, slices.Contains(h.Args, "--strict")
+		}
+		if i := strings.LastIndex(h.Command, "' hook run"); i > 0 && h.Command[0] == '\'' {
+			return strings.ReplaceAll(h.Command[1:i], `'\''`, "'"), strings.Contains(h.Command[i:], "--strict")
+		}
+	}
+	return "", false
+}
+
+// hookGroup finds our entry in Claude Code's settings.
+func hookGroup(settings string) json.RawMessage {
 	b, err := os.ReadFile(settings)
 	if err != nil {
-		return false
+		return nil
 	}
 	var top, hooks object
 	json.Unmarshal(b, &top)
@@ -307,10 +345,10 @@ func HookInstalled(settings string) bool {
 	json.Unmarshal(hooks.get("PreToolUse"), &groups)
 	for _, g := range groups {
 		if ours(g) {
-			return true
+			return g
 		}
 	}
-	return false
+	return nil
 }
 
 // SetHook adds or removes our lines in Claude Code's settings file. Everything
@@ -390,6 +428,9 @@ func SetHook(settings string, on, strict bool) error {
 }
 
 func hookEntry(strict bool) (json.RawMessage, error) {
+	if err := Settled(); err != nil {
+		return nil, err
+	}
 	cli, err := CLIPath()
 	if err != nil {
 		return nil, err

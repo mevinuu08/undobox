@@ -46,14 +46,15 @@ type loc struct {
 // store keeps the content of one protected folder, addressed by SHA-256.
 // Reading needs no lock. Writing needs the folder lock.
 type store struct {
-	dir   string
-	mu    sync.RWMutex
-	idx   map[Hash]loc
-	packs []string
-	open  map[int32]*os.File
-	w     *packWriter
-	trees map[Hash][]Entry
-	seen  string // what the disk looked like when the index was read
+	dir      string
+	mu       sync.RWMutex
+	idx      map[Hash]loc
+	packs    []string
+	open     map[int32]*os.File
+	w        *packWriter
+	trees    map[Hash][]Entry
+	treeSize int    // entries in trees
+	seen     string // what the disk looked like when the index was read
 
 	used    int64        // bytes that count against the space limit
 	room    atomic.Int64 // bytes that may still be written
@@ -109,7 +110,11 @@ func (s *store) load() error {
 	defer s.mu.Unlock()
 	s.seen = ""
 	s.closeFiles()
-	s.idx, s.packs, s.open, s.used = map[Hash]loc{}, nil, map[int32]*os.File{}, 0
+	s.idx, s.open, s.used = map[Hash]loc{}, map[int32]*os.File{}, 0
+	number := map[string]int32{} // a pack keeps its number, because another goroutine may hold it
+	for i, n := range s.packs {
+		number[n] = int32(i)
+	}
 	if s.trees == nil {
 		s.trees = map[Hash][]Entry{}
 	}
@@ -132,8 +137,11 @@ func (s *store) load() error {
 		if err != nil {
 			continue // damaged pack: its objects count as missing and `check` reports them
 		}
-		n := int32(len(s.packs))
-		s.packs = append(s.packs, name)
+		n, ok := number[name]
+		if !ok {
+			n = int32(len(s.packs))
+			s.packs = append(s.packs, name)
+		}
 		for h, l := range recs {
 			if len(aside) > 0 && aside[name+"/"+h.String()] {
 				continue
@@ -437,7 +445,7 @@ type savedFile struct {
 func (s *store) saveFile(dir *os.Root, name string) (sf savedFile, err error) {
 	for try := 0; try < 3; try++ {
 		var stable bool
-		if sf, stable, err = s.saveOnce(dir, name); err != nil || stable {
+		if sf, stable, err = s.saveOnce(dir, name, try == 2); err != nil || stable {
 			return sf, err
 		}
 	}
@@ -445,7 +453,8 @@ func (s *store) saveFile(dir *os.Root, name string) (sf savedFile, err error) {
 	return sf, nil
 }
 
-func (s *store) saveOnce(dir *os.Root, name string) (sf savedFile, stable bool, err error) {
+// saveOnce keeps what it read if the file stood still, or if this is the last try.
+func (s *store) saveOnce(dir *os.Root, name string, final bool) (sf savedFile, stable bool, err error) {
 	f, err := dir.OpenFile(name, os.O_RDONLY|openNoFollow, 0)
 	if err != nil {
 		return sf, false, err
@@ -469,7 +478,9 @@ func (s *store) saveOnce(dir *os.Root, name string) (sf savedFile, stable bool, 
 		if err != nil {
 			return sf, false, err
 		}
-		sf.size = int64(len(raw))
+		if sf.size = int64(len(raw)); !final && !same() {
+			return sf, false, nil
+		}
 		sf.hash, err = s.put(raw, false)
 		return sf, same(), err
 	}
@@ -528,7 +539,7 @@ func (s *store) saveOnce(dir *os.Root, name string) (sf savedFile, stable bool, 
 	}
 	copy(sf.hash[:], h.Sum(nil))
 	stable = same()
-	if s.has(sf.hash) {
+	if s.has(sf.hash) || !stable && !final {
 		out.Close()
 		return sf, stable, nil
 	}
@@ -733,6 +744,7 @@ func (s *store) writeTo(h Hash, size int64, out *os.File) error {
 	return err
 }
 
+// tree reads a folder listing, and remembers it.
 func (s *store) tree(h Hash) ([]Entry, error) {
 	s.mu.RLock()
 	es, ok := s.trees[h]
@@ -740,20 +752,43 @@ func (s *store) tree(h Hash) ([]Entry, error) {
 	if ok {
 		return es, nil
 	}
-	raw, err := s.get(h)
+	es, err := s.readTree(h)
 	if err != nil {
 		return nil, err
 	}
-	if es, err = decodeTree(raw); err != nil {
-		return nil, err
-	}
 	s.mu.Lock()
-	if len(s.trees) > 50000 {
-		s.trees = map[Hash][]Entry{}
+	if s.treeSize += len(es) + 1; s.treeSize > 500_000 { // about 70 MB
+		s.trees, s.treeSize = map[Hash][]Entry{}, len(es)+1
 	}
 	s.trees[h] = es
 	s.mu.Unlock()
 	return es, nil
+}
+
+func (s *store) readTree(h Hash) ([]Entry, error) {
+	raw, err := s.get(h)
+	if err != nil {
+		return nil, err
+	}
+	return decodeTree(raw)
+}
+
+// size adds up what some of the saved copies take on the disk.
+func (s *store) size(of map[Hash]bool) (n int64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for h := range of {
+		l, ok := s.idx[h]
+		if !ok || l.pack == looseClone {
+			continue
+		}
+		if l.pack >= 0 {
+			n += recHeader + int64(l.clen)
+		} else if fi, err := os.Stat(s.loosePath(h, l.pack)); err == nil {
+			n += fi.Size()
+		}
+	}
+	return n
 }
 
 // mark collects everything reachable from a folder listing.
@@ -761,9 +796,15 @@ func (s *store) mark(root Hash, live map[Hash]bool) error {
 	if live[root] {
 		return nil
 	}
-	es, err := s.tree(root)
-	if err != nil {
-		return err
+	// Not remembered: over a long history these are more than fit in memory.
+	s.mu.RLock()
+	es, ok := s.trees[root]
+	s.mu.RUnlock()
+	if !ok {
+		var err error
+		if es, err = s.readTree(root); err != nil {
+			return err
+		}
 	}
 	live[root] = true
 	for i := range es {

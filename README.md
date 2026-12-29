@@ -37,6 +37,16 @@ If you would rather not trust a ready-made file, build it yourself (see below). 
 
 The commands further down need `undobox` in your terminal. Linux has it after `install.sh`. On Windows it is `undobox.exe` in the unpacked folder. On a Mac it is `/Applications/UndoBox.app/Contents/MacOS/undobox`.
 
+### Update
+
+UndoBox never goes online, so it cannot tell you about a new version. Look at the [download page](https://github.com/mevinuu08/undobox/releases) now and then. Your saved copies and settings stay.
+
+- **Windows:** unpack the new version to a new folder, open it once, then delete the old folder.
+- **Mac:** close UndoBox, drag the new one to **Applications**, choose **Replace**, and open it once.
+- **Linux:** unpack it and run `./install.sh` again.
+
+The new version takes over the background check, the start at login and the Claude Code hook.
+
 ### Build it yourself
 
 You need [Go](https://go.dev/dl/) 1.26 or newer. On Linux you also need a C compiler and `libgtk-3-dev libwebkit2gtk-4.1-dev`, and on a Mac Apple's command line tools.
@@ -53,7 +63,9 @@ The result is in the `dist` folder.
 2. Work as usual. UndoBox looks for changes every few seconds.
 3. Something went wrong? Open UndoBox. The agent's last change is already chosen. Press **Undo**, look at the list, and confirm.
 
-After a restart of your computer the background check is off, unless you turn on **Start when I log in** in the settings (bottom left).
+When you protect a folder, UndoBox asks whether to start by itself when you log in. If you say no, the background check is off after a restart of your computer, and the bottom left of the window says so. You can change this in the settings there.
+
+**You moved or renamed a protected folder?** Open UndoBox, choose the folder, and press **I moved or renamed it** (or run `undobox moved OLD NEW`). Its history goes on in the new place. Until then the new place is not protected.
 
 ### Better protection
 
@@ -86,12 +98,12 @@ undobox run -- codex
 Please read this part.
 
 - **Only files, only in protected folders.** It cannot take back sent emails, pushed code, online databases, or anything outside the folder. A local database file is saved like any other file, but if a program was writing to it at that moment, the copy may be incomplete.
-- **It cannot tell who typed.** Edits you make in the folder *while* an agent is working count as the agent's. They show up in the preview, so look there before you confirm.
+- **It cannot tell who typed.** Edits you make in the folder *while* an agent is working count as the agent's. They show up in the preview, so look there before you confirm. The other way round, a command that an agent leaves running in the background is not known as the agent's work. Its changes are saved, but shown as made by "you or another program".
 - **It is not a backup.** Saved copies are on the same computer. If the disk breaks, they are gone too.
 - **An agent could delete the saved copies.** It runs with your user account, so nothing on the computer can fully stop it. UndoBox keeps the copies outside your folder and makes them read-only, so an accidental `rm -rf` fails. That does not stop a program that tries on purpose.
 - **Saved copies are not encrypted.** They contain everything in the folder, passwords too. Only your user account can read them.
 - **Some files are not saved.** Files over 1 GB, online-only files (OneDrive, iCloud), files you have no permission to read, and special files such as pipes. UndoBox tells you which ones, and never deletes something it could not save first.
-- **There is a space limit.** 20 GB per folder and 30 days by default. The last 24 hours are never thrown away to make room. If space runs out, new files are not saved, and UndoBox says so.
+- **There is a space limit.** 20 GB per folder and 30 days by default. The last 24 hours are never thrown away to make room. Of what the background check saved more than an hour ago, one version per ten minutes is kept, but never without the last copy of a file that was then deleted. If space runs out, new files are not saved, and UndoBox says so.
 - **Some details are not restored:** the owner of a file, extended attributes, access lists, Mac tags, hard links (they come back as separate files), the "runs as its owner" mark on programs that belong to someone else and folder dates. If an agent locked files away and you undo that, undoing the undo does not lock them again. On Windows, only the read-only mark is restored, not detailed permissions.
 - **Access lists make a difference.** If you use them (`setfacl`) to hide a file from its own group, that group may read the file after an undo.
 - **Some programs change files without the system noticing the time.** This is rare (writable memory maps). `undobox check` makes the next save read every file again.

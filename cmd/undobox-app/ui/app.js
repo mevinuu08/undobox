@@ -7,6 +7,7 @@ const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
+const said = e => String(e).replace(/^Error: /, "").replace(/^./, c => c.toUpperCase());
 const num = n => n.toLocaleString();
 const many = (n, one, more) => `${num(n)} ${n === 1 ? one : more}`;
 const size = n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + " GB" : n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB";
@@ -19,7 +20,7 @@ const day = t => {
   return d.toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
 };
 
-let state, current, hist, picked, limit = 50, shown = "", working = false;
+let state, current, hist, picked, limit = 50, shown = "", working = false, toldMove = false;
 
 async function busy(text, fn) {
   if (working) return;
@@ -29,7 +30,7 @@ async function busy(text, fn) {
   const late = setTimeout(() => $("busy").hidden = false, 250);
   for (const b of document.querySelectorAll("#undo,#go,#add,#add-first,#resume,#resume-cancel")) b.disabled = true;
   try { return await fn(); }
-  catch (e) { note("That did not work", String(e)); }
+  catch (e) { note("That did not work", said(e)); }
   finally {
     clearTimeout(late);
     $("busy").hidden = true;
@@ -55,14 +56,15 @@ function note(title, text, list = []) {
 
 async function refresh() {
   try { state = await go.State(); }
-  catch (e) { if (!$("note").open) note("UndoBox has a problem", String(e)); return; }
+  catch (e) { if (!$("note").open) note("UndoBox has a problem", said(e)); return; }
+  if (state.move && !toldMove) { toldMove = true; note("One step first", `Please ${state.move}. Until then nothing is saved.`); }
   const fs = state.folders;
   if (!fs.some(f => f.id === current)) { current = fs[0]?.id; picked = undefined; }
   $("welcome").hidden = fs.length > 0;
   $("view").hidden = fs.length === 0;
   $("side").hidden = false;
   $("guard-dot").classList.toggle("on", state.guard);
-  $("guard-text").textContent = state.guard ? "Background check is on" : "Background check is off";
+  $("guard-text").textContent = !state.guard ? "Background check is off" : state.login ? "Background check is on" : "Background check is on until you restart";
   const focus = document.activeElement?.dataset?.folder;
   $("folders").replaceChildren(...fs.map(f => {
     const li = el("li"), b = el("button");
@@ -81,9 +83,11 @@ async function refresh() {
 }
 
 function problem(f) {
-  if (f.glance.missing) return "The folder is gone. Choose a change below and press Undo to bring it back.";
+  if (f.glance.silent) return "The drive of this folder does not answer, so changes are not being saved.";
+  if (f.glance.missing) return "The folder is gone. If it was deleted, choose a change below and press Undo to bring it back.";
   if (f.glance.pending) return "The last undo was interrupted.";
   if (f.error) return f.error;
+  if (f.busy) return `The check that began at ${clock(f.since)} has not ended. The disk may be slow or not answering. Changes are not saved until it does.`;
   if (f.background && !state.guard) return "Not being watched, because the background check is off. Turn it on at the bottom left.";
   return "";
 }
@@ -95,6 +99,7 @@ async function showFolder(f) {
   $("status").classList.toggle("bad", !!bad);
   $("status").textContent = bad || `Protected: ${many(last?.files ?? 0, "file", "files")}, ${size(last?.bytes ?? 0)}. Saved copies use ${size(f.glance.used)}.${f.rests ? ` Next check at ${clock(f.next)}, after a big save.` : ""}`;
   $("pending").hidden = !f.glance.pending;
+  $("moved").hidden = !f.glance.missing || f.glance.pending;
   const un = last?.unsaved ?? 0;
   $("unsaved-open").hidden = !un;
   $("unsaved-open").textContent = `${many(un, "item is", "items are")} NOT protected. See which and why`;
@@ -275,10 +280,22 @@ function done(r, what, left = 0) {
   picked = undefined;
 }
 
-$("add").onclick = $("add-first").onclick = () => busy("Saving the folder…", async () => {
-  const id = await go.AddFolder();
-  if (id) { current = id; picked = undefined; }
-});
+$("add").onclick = $("add-first").onclick = async () => {
+  let added;
+  await busy("Saving the folder…", async () => {
+    const id = await go.AddFolder();
+    if (id) { current = id; picked = undefined; added = true; }
+  });
+  if (added && !state.login && !document.querySelector("dialog[open]")) $("ask-login").showModal();
+};
+$("ask-login").onclose = async e => {
+  const yes = e.target.returnValue === "yes";
+  e.target.returnValue = "";
+  if (!yes) return;
+  try { await go.SetLogin(true); } catch (err) { note("That did not work", said(err)); }
+  refresh();
+};
+$("moved").onclick = () => busy("Looking at the folder…", async () => { await go.MovedFolder(current); shown = ""; });
 $("undo").onclick = () => busy("Looking at the folder…", async () => openPreview(await go.Preview(current, picked)));
 $("go").onclick = () => { $("preview").close(); busy("Undoing…", async () => done(await go.Undo(current, [...on]), "Done", plan.items.filter(i => i.later && !i.blocked && !on.has(i.id)).length)); };
 $("resume").onclick = () => busy("Finishing…", async () => done(await go.Resume(current, false), "Undo finished"));
@@ -303,7 +320,7 @@ for (const [id, m] of [["set-guard", "SetGuard"], ["set-login", "SetLogin"], ["s
   $(id).onchange = async e => {
     e.target.disabled = true;
     try { await go[m](e.target.checked); }
-    catch (err) { e.target.checked = !e.target.checked; note("That did not work", String(err)); }
+    catch (err) { e.target.checked = !e.target.checked; note("That did not work", said(err)); }
     e.target.disabled = false;
     refresh();
   };

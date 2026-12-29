@@ -531,7 +531,8 @@ type writer struct {
 	reopened          map[string]uint32 // folders that an interrupted undo had opened
 	tag               string            // goes into the names of temporary files
 	mu                sync.Mutex
-	unflushed         []string // restored, but maybe not on the disk yet
+	twins             map[uint64]int // how many of the chosen paths are the same file
+	unflushed         []string       // restored, but maybe not on the disk yet
 	done              atomic.Int64
 	total, toWrite    int
 }
@@ -544,6 +545,12 @@ func (w *writer) run() (err error) {
 	}
 	defer w.root.Close()
 
+	w.twins = map[uint64]int{}
+	for p := range w.sel {
+		if st, ok := w.f.stats[p]; ok {
+			w.twins[st.ino]++
+		}
+	}
 	var delFiles, delDirs, mkDirs, files, links, modes []string
 	for p := range w.sel {
 		if p == "." {
@@ -857,7 +864,11 @@ func (w *writer) unchangedIn(dir *os.Root, name, p string) error {
 	if err != nil {
 		return err
 	}
-	if !known || statOf(fi) != have {
+	now := statOf(fi)
+	if known && have.ino != 0 && w.twins[have.ino] > 1 {
+		now.ctime = have.ctime // it changed when this undo replaced the file's other name
+	}
+	if !known || now != have {
 		return errMoved
 	}
 	return nil

@@ -14,6 +14,22 @@ func loginFile() (string, error) {
 
 func AutostartOn() bool { p, err := loginFile(); return err == nil && exists(p) }
 
+// LoginProgram is the program that starts at login, or empty if none does.
+func LoginProgram() string {
+	p, err := loginFile()
+	if err != nil {
+		return ""
+	}
+	b, _ := os.ReadFile(p)
+	var v struct {
+		Args []string `xml:"dict>array>string"`
+	}
+	if xml.Unmarshal(b, &v) != nil || len(v.Args) == 0 {
+		return ""
+	}
+	return v.Args[0]
+}
+
 // SetAutostart makes the background check start when the person logs in.
 func SetAutostart(on bool) error {
 	p, err := loginFile()

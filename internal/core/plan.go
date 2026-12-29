@@ -91,9 +91,9 @@ func (f *Folder) Preview(target int, prog Progress) (*Plan, error) {
 			p.Unsure = r.Unsure
 		}
 	}
-	later, unknown := map[string]bool{}, false
+	later, unknown, own := map[string]bool{}, false, t.owners()
 	for i := rowEnd; i+1 < len(t.Snaps); i++ {
-		if act, unsure := t.owner(i); act != nil && !unsure {
+		if own[i].known() {
 			continue
 		}
 		cs, err := f.st.changes(&t.Snaps[i], &t.Snaps[i+1])
@@ -129,7 +129,7 @@ func (f *Folder) Preview(target int, prog Progress) (*Plan, error) {
 }
 
 func items(cs []change, later map[string]bool) []Item {
-	ren := renames(cs)
+	ren := renames(cs, later)
 	moved := map[string]bool{}
 	for _, to := range ren {
 		moved[to] = true
