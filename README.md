@@ -16,7 +16,7 @@ Think of save points in a game. UndoBox saves your folder before the agent acts.
 - **Undo can be undone.**
 - **Private.** Everything stays on your computer. No account, no tracking, and UndoBox never goes online.
 
-> **Early version (0.1).** It is tested on Linux only. The Windows and Mac versions compile or are written, but nobody has run them yet. Keep your normal backups.
+> **Early version (0.1).** All automated tests pass on Linux, Windows and Mac, on test machines at GitHub. But only the Linux window has been used by hand so far. Keep your normal backups.
 
 ## Get it
 
@@ -104,7 +104,7 @@ These all exist and are worth a look. Checked in December 2026, from their own d
 
 | | Works with | Catches terminal commands | Files git ignores | Systems | Window |
 |---|---|---|---|---|---|
-| **UndoBox** | any agent | yes | yes | Linux (Windows and Mac not tested yet) | yes |
+| **UndoBox** | any agent | yes | yes | Linux, Windows, Mac | yes |
 | [agent-undo](https://github.com/peaktwilight/agent-undo) | any agent | it watches writes; deletes are not mentioned | no | Mac, Linux; Windows partly | no |
 | [oops](https://github.com/Arshadk07/oops-agent) | agents with hooks | yes | only if you add them | Linux, Mac; Windows experimental | no |
 | [opendot](https://github.com/vedaant00/opendot) | only its own agent | yes | skips some folders by default | not stated | no |

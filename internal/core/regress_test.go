@@ -228,3 +228,33 @@ func TestJournalFormat(t *testing.T) { // names need not be valid text
 		t.Error(j, err)
 	}
 }
+
+// After a power cut a restored file can have its name and date, but not its
+// content. That is not an edit by the person.
+func TestTornFileIsRestoredAgain(t *testing.T) {
+	f, dir := testFolder(t)
+	write(t, dir, "torn.txt", "good content")
+	write(t, dir, "mine.txt", "good content")
+	date := mustStat(t, filepath.Join(dir, "torn.txt")).ModTime()
+	first := save(t, f)
+	os.Remove(filepath.Join(dir, "torn.txt"))
+	os.Remove(filepath.Join(dir, "mine.txt"))
+	before := save(t, f)
+	if err := f.saveJournal(&journal{Target: first.ID, Before: before.ID, Temp: "x", Paths: [][]byte{[]byte("torn.txt"), []byte("mine.txt")}}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "torn.txt", "")
+	os.Chtimes(filepath.Join(dir, "torn.txt"), date, date)
+	write(t, dir, "mine.txt", "written since")
+	later := date.Add(time.Hour)
+	os.Chtimes(filepath.Join(dir, "mine.txt"), later, later)
+	res, err := f.Resume(false, nil)
+	if err != nil || len(res.Kept) != 1 {
+		t.Errorf("%+v %v", res, err)
+	}
+	for name, want := range map[string]string{"torn.txt": "good content", "mine.txt": "written since"} {
+		if b, _ := os.ReadFile(filepath.Join(dir, name)); string(b) != want {
+			t.Errorf("%s holds %q", name, b)
+		}
+	}
+}

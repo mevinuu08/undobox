@@ -40,6 +40,8 @@ func syncTree(string) error { return unix.Sync() }
 
 const syncEachFile = false
 
+func flushFile(*os.File) error { return nil } // syncTree covers all files at once
+
 func startWriting(*os.File) {}
 
 // chmodFolder changes a folder that cannot be opened for reading. It never

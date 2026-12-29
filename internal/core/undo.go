@@ -403,7 +403,12 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 		cur := n[p]
 		// A half-made folder has temporary permissions; that is our own doing.
 		ours := cur == nil || same(cur, a[p]) || same(cur, b[p]) || cur.Kind == KindDir && (isDirLike(a[p]) || isDirLike(b[p]))
-		if !ours {
+		// So is a file with the date we gave it but other content: the power went
+		// before the content was on the disk.
+		torn := func(want *Entry) bool {
+			return cur.Kind == KindFile && want != nil && want.Kind == KindFile && cur.MTime == want.MTime
+		}
+		if !ours && !torn(a[p]) && !(cancel && torn(b[p])) {
 			res.kept(p, "it changed after the undo was interrupted")
 			continue
 		}
@@ -690,7 +695,7 @@ func (w *writer) run() (err error) {
 	// Files of one folder go together, so that folder is opened only once.
 	n, batch := workers(), 64
 	if syncEachFile {
-		n, batch = 48, 8 // each file waits for the disk, so many wait together
+		n, batch = 16, 16 // each file waits for the disk, so some wait together
 	}
 	parallelN(n, batches(files, batch), func(ps []string) {
 		dir, err := w.root.OpenRoot(filepath.FromSlash(path.Dir(ps[0])))
@@ -911,8 +916,8 @@ func (w *writer) file(dir *os.Root, p string) (err error) {
 	if err == nil && runtime.GOOS != "windows" {
 		err = out.Chmod(fileMode(e.Mode))
 	}
-	if err == nil && syncEachFile {
-		err = out.Sync()
+	if err == nil {
+		err = flushFile(out)
 	}
 	if cerr := out.Close(); err == nil {
 		err = cerr

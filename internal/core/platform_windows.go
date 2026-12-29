@@ -109,8 +109,38 @@ func freeSpace(dir string) (free, total int64, err error) {
 	return int64(avail), int64(tot), err
 }
 
-func syncDir(string) error  { return nil } // NTFS journals renames itself
-func syncTree(string) error { return nil } // files are flushed one by one instead
+func syncDir(string) error { return nil } // NTFS journals renames itself
+
+var ntFlush = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtFlushBuffersFileEx")
+
+// flushFile sends a file's content to the drive, but leaves it to syncTree to
+// make the drive empty its own cache. Doing that for every file takes minutes.
+func flushFile(f *os.File) error {
+	const noSync = 2 // FLUSH_FLAGS_NO_SYNC; NTFS and ReFS know it
+	if ntFlush.Find() == nil {
+		var st windows.IO_STATUS_BLOCK
+		if r, _, _ := ntFlush.Call(f.Fd(), noSync, 0, 0, uintptr(unsafe.Pointer(&st))); r == 0 {
+			return nil
+		}
+	}
+	return f.Sync()
+}
+
+// syncTree makes the drive keep what flushFile sent to it.
+func syncTree(dir string) error {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil // some network drives do not offer this
+	}
+	defer windows.CloseHandle(h)
+	windows.FlushFileBuffers(h)
+	return nil
+}
 
 const syncEachFile = true
 

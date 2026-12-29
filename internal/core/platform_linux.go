@@ -50,6 +50,8 @@ func syncTree(dir string) error {
 
 const syncEachFile = false
 
+func flushFile(*os.File) error { return nil } // syncTree covers all files at once
+
 // startWriting asks the disk to begin with what is written so far.
 func startWriting(f *os.File) { unix.SyncFileRange(int(f.Fd()), 0, 0, unix.SYNC_FILE_RANGE_WRITE) }
 
