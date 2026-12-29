@@ -2,7 +2,10 @@
 
 **An undo button for AI agents.** If Claude Code, Codex, Cursor or any other agent deletes or breaks your files, open UndoBox and press Undo.
 
-![The UndoBox window: a timeline of changes and one Undo button](docs/window-light.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/window-dark.png">
+  <img src="docs/window-light.png" alt="The UndoBox window: a timeline of changes and one Undo button">
+</picture>
 
 Think of save points in a game. UndoBox saves your folder before the agent acts. If something goes wrong, you go back to the save point.
 
@@ -35,9 +38,9 @@ After a restart of your computer the background check is off, unless you turn on
 
 ### Better protection
 
-The background check can miss a file that was made and destroyed within the same few seconds. It also cannot tell the agent's changes from yours. These two ways are better, because UndoBox then saves right before the agent acts and knows which changes came from it:
+The background check can miss a file that was made and destroyed within the same few seconds. It also cannot tell the agent's changes from yours. After a very large change it also rests longer, about 1 second for every 512 KB it saved. These two ways are better, because UndoBox then saves right before the agent acts and knows which changes came from it:
 
-- **Claude Code:** in the settings, turn on **Save before every Claude Code step** (or run `undobox hook install`).
+- **Claude Code:** in the settings, turn on **Save before every Claude Code step** (or run `undobox hook install`). This only covers your protected folders. If Claude Code edits a file somewhere else, UndoBox says that it is not protected.
 - **Any agent you start from a terminal:** put `undobox run --` in front of it:
 
 ```bash
@@ -51,10 +54,11 @@ undobox run -- codex
 | `undobox protect` | protect this folder |
 | `undobox run -- claude` | save, then run an agent |
 | `undobox list` | show what changed, newest first |
-| `undobox undo` | undo the newest change (asks first) |
+| `undobox undo` | undo the newest agent change (asks first) |
 | `undobox undo 12 --only photos` | undo only one file or folder |
 | `undobox undo 12 --to ../old` | put a copy of the old state somewhere else |
 | `undobox status` | what is protected, and what is **not** |
+| `undobox check` | test all saved copies; damaged ones are saved again if the file is still there |
 
 `undobox help` shows the rest.
 
@@ -69,13 +73,24 @@ Please read this part.
 - **Saved copies are not encrypted.** They contain everything in the folder, passwords too. Only your user account can read them.
 - **Some files are not saved.** Files over 1 GB, online-only files (OneDrive, iCloud), files you have no permission to read, and special files such as pipes. UndoBox tells you which ones, and never deletes something it could not save first.
 - **There is a space limit.** 20 GB per folder and 30 days by default. The last 24 hours are never thrown away to make room. If space runs out, new files are not saved, and UndoBox says so.
-- **Some details are not restored:** the owner of a file, extended attributes, access lists, Mac tags, hard links (they come back as separate files) and folder dates. On Windows, only the read-only mark is restored, not detailed permissions.
+- **Some details are not restored:** the owner of a file, extended attributes, access lists, Mac tags, hard links (they come back as separate files) and folder dates. If an agent locked files away and you undo that, undoing the undo does not lock them again. On Windows, only the read-only mark is restored, not detailed permissions.
 - **On Windows**, a change that keeps both the size and the date of a file is not noticed. Links need Developer Mode. Files that another program has open cannot be replaced; UndoBox lists them.
+- **Unplugged drives.** If the folder is on a drive that is not connected, it can look as if everything was deleted. Connect the drive before you press Undo.
 - **You cannot protect your whole home folder or disk.** Choose the folder your agent works in.
 
 ## Speed and space
 
-@MEASURE@
+Measured on a small 4-core ARM Linux server with a slow disk (about 100 MB per second), with 48,000 files (321 MB). Middle value of three runs:
+
+| | |
+|---|---|
+| First save | 7.6 seconds (2.0 if the files were just used) |
+| Save when nothing changed | 0.2 seconds |
+| Save after one new file | 0.2 seconds |
+| Undo after **everything** was deleted | 5.9 seconds |
+| Space for the saved copy | 200 MB, 62% of the folder |
+
+Every restored file matched the original.
 
 Run it yourself: `go run ./scripts/measure`
 
@@ -114,7 +129,7 @@ The code: `internal/core` is the engine, `internal/agent` holds the background c
 go test ./internal/...
 ```
 
-A script plays the rogue agent: it deletes, overwrites, renames, locks and replaces files with shell commands. The tests then compare every file's hash, permissions and date with the original. Others kill UndoBox in the middle of saves and undos, edit files after the agent, damage a saved copy, and plant links that lead outside. `scripts/test-cow.sh` repeats the main tests on real Btrfs and XFS disks. All tests use temporary folders.
+A script plays the rogue agent: it deletes, overwrites, renames, locks and replaces files with shell commands. The tests then compare every file's hash, permissions and date with the original. Others kill UndoBox in the middle of saves and undos, edit files after the agent, damage a saved copy, and plant links that lead outside. `scripts/test-cow.sh` repeats the main tests on a real Btrfs disk, and on XFS where the system supports it. All tests use temporary folders.
 
 ## Remove it
 
