@@ -221,6 +221,87 @@ func TestEditAfterInterruptedUndo(t *testing.T) {
 	b.want("f00.txt", "original")
 }
 
+// Edits made between the crash and "resume" are the person's, also for a later undo.
+func TestEditsBeforeResumeStayMarked(t *testing.T) {
+	b := newBox(t)
+	for i := range 40 {
+		b.write(fmt.Sprintf("f%02d.txt", i), "original")
+	}
+	b.undobox("run", "--", "sh", "-c", "for f in f*.txt; do echo agent > $f; done")
+	b.killed("undo-file 10", "undo", "--yes")
+	b.write("mine.txt", "mine")
+	b.write("f05.txt", "mine")
+	b.undobox("resume")
+	b.undobox("undo", "1", "--yes")
+	b.want("mine.txt", "mine")
+	b.want("f05.txt", "mine")
+	b.want("f39.txt", "original")
+	if n := leftovers(b); n > 0 {
+		t.Errorf("%d temporary files left in the folder", n)
+	}
+}
+
+func leftovers(b *box) (n int) {
+	des, _ := os.ReadDir(b.dir)
+	for _, de := range des {
+		if strings.HasPrefix(de.Name(), ".undobox-tmp-") {
+			n++
+		}
+	}
+	return n
+}
+
+// The person's own file took the name of a folder the agent deleted.
+func TestOwnFileInPlaceOfAFolder(t *testing.T) {
+	b := newBox(t)
+	b.write("notes/a.txt", "a")
+	b.write("notes/b.txt", "b")
+	b.write("other.txt", "o")
+	b.undobox("run", "--", "sh", "-c", "rm -rf notes other.txt")
+	b.write("notes", "my own file")
+	out, _ := b.cmd("undo", "1", "--yes").CombinedOutput()
+	b.want("notes", "my own file")
+	b.want("other.txt", "o")
+	if !strings.Contains(string(out), "notes") {
+		t.Errorf("does not say what was left out: %s", out)
+	}
+	out, _ = b.cmd("undo", "1", "--only", "notes/a.txt", "--yes").CombinedOutput()
+	b.want("notes", "my own file")
+	b.undobox("undo", "1", "--all", "--yes")
+	b.want("notes/a.txt", "a")
+}
+
+// The agent's file in that place, however, is part of the job.
+func TestAgentFileInPlaceOfAFolder(t *testing.T) {
+	b := newBox(t)
+	b.write("notes/a.txt", "a")
+	b.write("notes/b.txt", "b")
+	b.undobox("run", "--", "sh", "-c", "rm -rf notes; echo x > notes")
+	b.undobox("undo", "1", "--only", "notes/a.txt", "--yes")
+	b.want("notes/a.txt", "a")
+}
+
+// Only this undo's temporary files are UndoBox's own; a similar name is not.
+func TestLookalikeTempNameIsSaved(t *testing.T) {
+	b := newBox(t)
+	b.write(".undobox-tmp-notes", "keep me")
+	b.undobox("run", "--", "sh", "-c", "rm -f .undobox-tmp-notes")
+	b.undobox("undo", "--yes")
+	b.want(".undobox-tmp-notes", "keep me")
+}
+
+// Without a number, undo means the agent's change, not one's own newer edit.
+func TestUndoMeansTheAgent(t *testing.T) {
+	b := newBox(t)
+	b.write("a.txt", "a")
+	b.undobox("run", "--", "sh", "-c", "echo agent > a.txt")
+	b.write("mine.txt", "mine")
+	b.undobox("save")
+	b.undobox("undo", "--yes")
+	b.want("a.txt", "a")
+	b.want("mine.txt", "mine")
+}
+
 // Kill saves and undos at random moments, as a power button would.
 func TestRandomKills(t *testing.T) {
 	unixOnly(t)
@@ -312,11 +393,9 @@ func TestSaysWhatIsNotProtected(t *testing.T) {
 	}
 }
 
-func TestDamagedCopyIsNeverRestored(t *testing.T) {
-	b := newBox(t)
-	b.write("big.bin", blob(1<<20, 1))
-	b.write("ok.txt", "ok")
-	b.undobox("protect", "--no-background")
+// damage spoils the one big saved copy.
+func damage(t *testing.T, b *box) {
+	t.Helper()
 	objs, _ := filepath.Glob(filepath.Join(b.home, "folders", "*", "objects", "*"))
 	if len(objs) != 1 {
 		t.Fatal(objs)
@@ -326,16 +405,43 @@ func TestDamagedCopyIsNeverRestored(t *testing.T) {
 	must(t, err)
 	f.WriteAt([]byte("damage"), 5000)
 	f.Close()
+}
+
+func TestDamagedCopyIsNeverRestored(t *testing.T) {
+	b := newBox(t)
+	b.write("big.bin", blob(1<<20, 1))
+	b.write("ok.txt", "ok")
+	b.undobox("protect", "--no-background")
+	damage(t, b)
 	if out := b.fails("check"); !strings.Contains(out, "damaged: big.bin") {
 		t.Error(out)
 	}
-	b.write("big.bin", "the agent's version")
+	// Noticing it repairs it, as long as the file itself is still there.
+	b.undobox("save")
+	if out := b.undobox("check"); !strings.Contains(out, " 0 damaged") {
+		t.Error(out)
+	}
+	damage(t, b)
 	b.write("ok.txt", "agent")
-	if out := b.fails("undo", "1", "--yes"); !strings.Contains(out, "FAILED") || !strings.Contains(out, "damaged") {
+	b.write("big.bin", "the agent's version")
+	if out := b.fails("undo", "1", "--all", "--yes"); !strings.Contains(out, "FAILED") || !strings.Contains(out, "damaged") {
 		t.Error(out)
 	}
 	b.want("big.bin", "the agent's version")
 	b.want("ok.txt", "ok")
+}
+
+// Undoing a rename deletes the new name. If the saved copy is bad, that file
+// is the last good one.
+func TestLastGoodCopyIsNotDeleted(t *testing.T) {
+	b := newBox(t)
+	b.write("big.bin", blob(1<<20, 1))
+	b.undobox("protect", "--no-background")
+	must(t, os.Rename(filepath.Join(b.dir, "big.bin"), filepath.Join(b.dir, "moved.bin")))
+	b.undobox("save")
+	damage(t, b)
+	b.fails("undo", "1", "--all", "--yes")
+	b.want("moved.bin", blob(1<<20, 1))
 }
 
 func TestStoreIsPrivateAndHardToDeleteByAccident(t *testing.T) {

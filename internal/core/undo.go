@@ -52,6 +52,7 @@ type journal struct {
 	Target int               `json:"target"`
 	Before int               `json:"before"`
 	Paths  [][]byte          `json:"paths"` // bytes, because names need not be valid text
+	Temp   string            `json:"temp"`  // marks this undo's temporary files
 	Modes  map[string]uint32 `json:"modes"` // folders opened up for a moment, by quoted name
 }
 
@@ -140,6 +141,7 @@ func (f *Folder) Undo(p *Plan, ids []int, prog Progress) (*Result, error) {
 	}
 	j := &journal{Target: p.Target.ID, Before: before.ID,
 		Act: Activity{ID: tmpName(), Kind: "undo", Begin: before.ID, Time: time.Now()}}
+	j.Temp = j.Act.ID
 	return res, f.run(j, sel, unlock, &p.Target, before, res, prog)
 }
 
@@ -226,7 +228,13 @@ func (f *Folder) apply(j *journal, sel map[string]bool, target, cur *Snap, res *
 	if err := f.st.flatten(cur.root(), "", c); err != nil {
 		return err
 	}
-	withParents(sel, a, c)
+	withParents(sel, a, c, res)
+	for p := range sel { // promise nothing that the store cannot deliver
+		if e := a[p]; e != nil && e.Kind == KindFile && (c[p] == nil || c[p].Kind != KindFile || c[p].Hash != e.Hash) && !f.st.has(e.Hash) {
+			res.failed(p, errors.New("its saved copy is missing"))
+			delete(sel, p)
+		}
+	}
 	j.Paths = nil
 	for p := range sel {
 		j.Paths = append(j.Paths, []byte(p))
@@ -240,7 +248,7 @@ func (f *Folder) apply(j *journal, sel map[string]bool, target, cur *Snap, res *
 		}
 		sel["."] = true
 	}
-	w := &writer{f: f, dir: f.Conf.Path, a: a, c: c, sel: sel, res: res, prog: prog, rootMode: target.Mode, curMode: cur.Mode, check: true}
+	w := &writer{f: f, dir: f.Conf.Path, a: a, c: c, sel: sel, res: res, prog: prog, rootMode: target.Mode, curMode: cur.Mode, check: true, tag: j.Temp}
 	w.reopened = map[string]uint32{}
 	for q, mode := range j.Modes {
 		if p, err := strconv.Unquote(q); err == nil {
@@ -301,18 +309,21 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ti, bi := t.index(j.Target), t.index(j.Before)
-	if ti < 0 || bi < 0 {
-		return nil, errors.New("the saved points of the interrupted undo are missing")
-	}
-	target, before := t.Snaps[ti], t.Snaps[bi]
-	root, err := os.OpenRoot(f.Conf.Path)
-	if err == nil {
+	if root, err := os.OpenRoot(f.Conf.Path); err == nil {
 		for _, p := range f.temps {
 			root.Remove(filepath.FromSlash(p)) // half-written copies; the real ones are in the store
 		}
 		root.Close()
 	}
+	ti, bi := t.index(j.Target), t.index(j.Before)
+	res := &Result{Before: j.Before, Kept: []Problem{}, Failed: []Problem{}}
+	if ti < 0 || bi < 0 {
+		if cancel {
+			return res, os.Remove(f.journalPath()) // nothing to go back to; at least unblock
+		}
+		return nil, errors.New("the saved points of the interrupted undo are gone; `undobox resume --cancel` clears it and leaves the folder as it is")
+	}
+	target, before := t.Snaps[ti], t.Snaps[bi]
 	a, b, n := map[string]*Entry{}, map[string]*Entry{}, map[string]*Entry{}
 	for _, x := range []struct {
 		s *Snap
@@ -322,7 +333,6 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 			return nil, err
 		}
 	}
-	res := &Result{Before: j.Before, Kept: []Problem{}, Failed: []Problem{}}
 	sel := map[string]bool{}
 	same := func(x, y *Entry) bool { return x == nil && y == nil || x != nil && y != nil && sameThing(x, y) }
 	for _, pb := range j.Paths {
@@ -340,6 +350,12 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 	if cancel {
 		goal = &before
 	}
+	// The first activity stays open, because edits made since the interruption
+	// are mixed into it. What we do from here on is ours alone.
+	j.Act = Activity{ID: tmpName(), Kind: "undo", Begin: now.ID, Time: time.Now()}
+	if err := appendTimeline(f.tlPath(), tlRec{Act: &j.Act}); err != nil {
+		return res, err
+	}
 	if err := f.apply(j, sel, goal, now, res, prog); err != nil {
 		return res, err
 	}
@@ -347,17 +363,33 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 }
 
 // withParents adds the folders that must exist before the chosen files can
-// come back.
-func withParents(sel map[string]bool, a, c map[string]*Entry) {
+// come back. If something else now has a folder's name and was not chosen, it
+// stays, and so the files under that name cannot come back.
+func withParents(sel map[string]bool, a, c map[string]*Entry, res *Result) {
+	need := map[string]bool{}
 	for p := range sel {
 		if a[p] == nil {
 			continue
 		}
+		var up []string
 		for d := path.Dir(p); d != "."; d = path.Dir(d) {
-			if a[d] != nil && a[d].Kind == KindDir && (c[d] == nil || c[d].Kind != KindDir) {
-				sel[d] = true
+			if a[d] == nil || a[d].Kind != KindDir || c[d] != nil && c[d].Kind == KindDir || sel[d] {
+				continue
 			}
+			if c[d] != nil {
+				res.kept(p, "its folder's name now belongs to something else, which was left alone")
+				delete(sel, p)
+				up = nil
+				break
+			}
+			up = append(up, d)
 		}
+		for _, d := range up {
+			need[d] = true
+		}
+	}
+	for d := range need {
+		sel[d] = true
 	}
 }
 
@@ -396,7 +428,7 @@ func (f *Folder) CopyTo(target int, dir string, prog Progress) (*Result, error) 
 		sel[p] = true
 	}
 	w := &writer{f: f, dir: dir, a: a, c: map[string]*Entry{}, sel: sel, res: res, prog: prog,
-		rootMode: t.Snaps[i].Mode, opened: func(map[string]uint32) error { return nil }}
+		rootMode: t.Snaps[i].Mode, tag: tmpName(), opened: func(map[string]uint32) error { return nil }}
 	return res, w.run()
 }
 
@@ -415,6 +447,7 @@ type writer struct {
 	check             bool // compare with the last scan before touching a file
 	opened            func(map[string]uint32) error
 	reopened          map[string]uint32 // folders that an interrupted undo had opened
+	tag               string            // goes into the names of temporary files
 	done              atomic.Int64
 	total             int
 }
@@ -518,6 +551,10 @@ func (w *writer) run() (err error) {
 	parallel(delFiles, func(p string) {
 		defer w.done.Add(1)
 		if err := w.unchanged(p); err != nil {
+			w.problem(p, err)
+			return
+		}
+		if err := w.safe(p); err != nil {
 			w.problem(p, err)
 			return
 		}
@@ -700,6 +737,19 @@ func (w *writer) unchangedIn(dir *os.Root, name, p string) error {
 	return nil
 }
 
+// safe reads the saved copy of the file that is about to go. If that copy is
+// damaged, the file may be the last good one, so it has to stay.
+func (w *writer) safe(p string) error {
+	n := w.c[p]
+	if n == nil || n.Kind != KindFile {
+		return nil
+	}
+	if err := w.f.st.verify(n.Hash); err != nil {
+		return errors.New("left as it is, because its saved copy is damaged; run `undobox check`, then save again")
+	}
+	return nil
+}
+
 // replaced is true when this undo itself just removed what was at p.
 func (w *writer) replaced(p string) bool {
 	return w.a[p] != nil && w.c[p] != nil && w.a[p].Kind != w.c[p].Kind
@@ -722,14 +772,16 @@ func (w *writer) writable(p string) {
 	}
 }
 
+func (w *writer) tempName() string { return tempPrefix + w.tag + "-" + tmpName() }
+
 func (w *writer) temp(p string) string {
-	return filepath.FromSlash(path.Join(path.Dir(p), tempPrefix+tmpName()))
+	return filepath.FromSlash(path.Join(path.Dir(p), w.tempName()))
 }
 
 // file writes the old content beside the target and then swaps it in, so the
 // target is always either the complete old file or the complete new one.
 func (w *writer) file(dir *os.Root, p string) (err error) {
-	e, name, tmp := w.a[p], path.Base(p), tempPrefix+tmpName()
+	e, name, tmp := w.a[p], path.Base(p), w.tempName()
 	out, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
@@ -755,6 +807,9 @@ func (w *writer) file(dir *os.Root, p string) (err error) {
 		return err
 	}
 	if err := dir.Chmod(tmp, fileMode(e.Mode)); err != nil {
+		return err
+	}
+	if err := w.safe(p); err != nil {
 		return err
 	}
 	if err := w.unchangedIn(dir, name, p); err != nil {

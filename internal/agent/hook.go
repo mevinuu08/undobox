@@ -61,6 +61,9 @@ func Hook(in io.Reader, out io.Writer, strict bool) error {
 			msgs = append(msgs, fmt.Sprintf("UndoBox is NOT protecting this session: %v", err))
 		}
 	}
+	if file := h.Input.File; pre && file != "" && c.FolderFor(file) == nil && firstTime("outside-"+h.Session) {
+		msgs = append(msgs, fmt.Sprintf("UndoBox does NOT protect %s, because it is outside your protected folders.", core.Show(file)))
+	}
 	for _, id := range ids {
 		f, err := core.OpenFolder(c, id)
 		if err != nil {

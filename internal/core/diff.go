@@ -187,7 +187,7 @@ func (t *timeline) owner(i int) (act *Activity, unsure bool) {
 		}
 		ok, un := x.End >= b, false
 		if x.End == 0 {
-			ok = x.running()
+			ok = t.running(x)
 			if !ok && x.Begin == a {
 				ok, un = true, true
 			}
@@ -213,7 +213,7 @@ func (t *timeline) rows() []Row {
 		act, unsure := t.owner(i)
 		if act != nil {
 			r.Kind, r.Agent, r.Unsure, r.group = act.Kind, act.Agent, unsure, act.ID
-			r.Running = act.running()
+			r.Running = t.running(act)
 			if act.Group != "" {
 				r.group = act.Group
 			}
@@ -281,7 +281,9 @@ func (f *Folder) History(limit int) (*History, error) {
 		a, b := &t.Snaps[t.index(r.From)], &t.Snaps[t.index(r.To)]
 		cs, err := f.st.changes(a, b)
 		if err != nil {
-			return nil, err
+			r.Self = "the saved list of files is damaged"
+			h.Rows = append(h.Rows, r)
+			continue
 		}
 		switch {
 		case b.Gone && !a.Gone:

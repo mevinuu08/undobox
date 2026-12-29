@@ -25,6 +25,20 @@ func (f *Folder) tidy(t *timeline, force bool) error {
 		return nil // an interrupted undo still needs its points
 	}
 	now := time.Now()
+	// A command that was killed leaves its lock file behind.
+	old, _ := filepath.Glob(filepath.Join(f.dir, "run-*.lock"))
+	for _, p := range old {
+		if fi, err := os.Stat(p); err != nil || now.Sub(fi.ModTime()) < time.Hour {
+			continue
+		}
+		if l, err := os.OpenFile(p, os.O_RDWR, 0); err == nil {
+			free, err := tryLock(l)
+			l.Close()
+			if err == nil && free {
+				os.Remove(p)
+			}
+		}
+	}
 	n := len(t.Snaps)
 	t.thin(now)
 	t.drop(now.AddDate(0, 0, -f.Conf0.KeepDays))
@@ -62,10 +76,11 @@ func (f *Folder) tidy(t *timeline, force bool) error {
 	return os.WriteFile(stamp, nil, 0o600)
 }
 
-// drop forgets points older than cut, always keeping the newest one.
+// drop forgets points that stopped being the current state before cut. A point
+// made long ago, but true until a moment ago, is the one that is needed most.
 func (t *timeline) drop(cut time.Time) {
 	i := 0
-	for i < len(t.Snaps)-1 && t.Snaps[i].Time.Before(cut) {
+	for i < len(t.Snaps)-1 && t.Snaps[i+1].Time.Before(cut) {
 		i++
 	}
 	t.Snaps = t.Snaps[i:]
@@ -76,7 +91,7 @@ func (t *timeline) dropActs() {
 	first := t.Snaps[0].ID
 	keep := t.Acts[:0]
 	for _, a := range t.Acts {
-		if a.running() || a.Begin >= first && a.End != a.Begin || a.End > first {
+		if t.running(a) || a.Begin >= first && a.End != a.Begin || a.End > first {
 			keep = append(keep, a)
 		}
 	}
@@ -129,7 +144,8 @@ func (f *Folder) Clean() (freed int64, err error) {
 	return used - f.st.used, err
 }
 
-// Check reads every saved copy again and compares it with its hash.
+// Check reads every saved copy again and compares it with its hash. Damaged
+// copies are set aside, so the next save stores those files again if it can.
 func (f *Folder) Check() (objects int, bad []string, err error) {
 	l, err := f.lock()
 	if err != nil {
@@ -144,10 +160,13 @@ func (f *Folder) Check() (objects int, bad []string, err error) {
 		return 0, nil, err
 	}
 	names := map[Hash]string{}
+	var damaged []Hash
+	f.st.trees = map[Hash][]Entry{} // read the disk, not our memory
 	for i := range t.Snaps {
 		m := map[string]*Entry{}
 		if err := f.st.flatten(t.Snaps[i].root(), "", m); err != nil {
 			bad = append(bad, "the file list of saved point "+t.Snaps[i].Time.Format(time.DateTime))
+			damaged = f.st.badLists(t.Snaps[i].root(), damaged)
 			continue
 		}
 		for p, e := range m {
@@ -159,7 +178,8 @@ func (f *Folder) Check() (objects int, bad []string, err error) {
 	for h, p := range names {
 		if err := f.st.verify(h); err != nil {
 			bad = append(bad, Show(p))
+			damaged = append(damaged, h)
 		}
 	}
-	return len(names), bad, nil
+	return len(names), bad, f.st.setAside(damaged)
 }

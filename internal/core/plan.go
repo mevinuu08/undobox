@@ -91,21 +91,22 @@ func (f *Folder) Preview(target int, prog Progress) (*Plan, error) {
 			p.Unsure = r.Unsure
 		}
 	}
-	later := map[string]bool{}
+	later, unknown := map[string]bool{}, false
 	for i := rowEnd; i+1 < len(t.Snaps); i++ {
 		if act, unsure := t.owner(i); act != nil && !unsure {
 			continue
 		}
 		cs, err := f.st.changes(&t.Snaps[i], &t.Snaps[i+1])
 		if err != nil {
-			return nil, err
+			unknown = true // a damaged list: anything may have changed here
+			continue
 		}
 		for _, c := range cs {
 			later[c.path] = true
 		}
 	}
 	for _, a := range t.Acts {
-		if a.Kind == "run" && a.running() {
+		if a.Kind == "run" && t.running(a) {
 			p.Running = a.Agent
 		}
 	}
@@ -118,7 +119,11 @@ func (f *Folder) Preview(target int, prog Progress) (*Plan, error) {
 	}
 	p.Items = append(p.Items, items(cs, later)...)
 	for i := range p.Items {
-		p.Items[i].ID = i
+		it := &p.Items[i]
+		it.ID = i
+		if unknown {
+			it.Later, it.On = true, false
+		}
 	}
 	return p, nil
 }
@@ -192,6 +197,20 @@ func (p *Plan) Pick(paths []string) (ids []int, missing []string) {
 		}
 		if !found {
 			missing = append(missing, want)
+		}
+	}
+	// A file can only come back if its folder can. Include what an agent put in
+	// the folder's place, but never something that may be the person's own.
+	for _, it := range p.Items {
+		if seen[it.ID] || it.Later || it.Blocked != "" {
+			continue
+		}
+		for _, id := range ids {
+			if p.Items[id].Do != DoRemove && strings.HasPrefix(p.Items[id].path, it.path+"/") {
+				seen[it.ID] = true
+				ids = append(ids, it.ID)
+				break
+			}
 		}
 	}
 	return ids, missing

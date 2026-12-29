@@ -20,6 +20,8 @@ import (
 
 const tempPrefix = ".undobox-tmp-"
 
+var ErrForgotten = errors.New("this folder is no longer protected")
+
 type fstat struct {
 	size, mtime, ctime int64
 	ino                uint64
@@ -77,6 +79,7 @@ type scanner struct {
 	mu      sync.Mutex
 	todo    []*node
 	temps   []string
+	temp    string // how temporary files of an unfinished undo start
 	err     error
 }
 
@@ -127,7 +130,7 @@ func (s *scanner) dir(n *node) {
 		if n.rel != "" {
 			k.rel = n.rel + "/" + name
 		}
-		if strings.HasPrefix(name, tempPrefix) {
+		if s.temp != "" && strings.HasPrefix(name, s.temp) {
 			s.mu.Lock()
 			s.temps = append(s.temps, k.rel)
 			s.mu.Unlock()
@@ -239,6 +242,11 @@ func (f *Folder) Save(auto bool, prog Progress) (*Snap, *Report, error) {
 
 func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	t0 := time.Now()
+	if c, err := LoadConfig(); err != nil {
+		return nil, nil, err
+	} else if !c.has(f.Conf.ID) {
+		return nil, nil, ErrForgotten // meanwhile, by another program
+	}
 	t, err := readTimeline(f.tlPath())
 	if err != nil {
 		return nil, nil, err
@@ -273,6 +281,9 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 
 	s := &scanner{f: f, root: f.Conf.Path, sem: make(chan struct{}, workers())}
 	s.old, s.oldTime = f.readCache()
+	if j := f.pending(); j != nil {
+		s.temp = tempPrefix + j.Temp + "-"
+	}
 	root := &node{e: Entry{Kind: KindDir}}
 	if !gone {
 		root.e.Mode = modeBits(fi.Mode())

@@ -163,6 +163,33 @@ func within(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// trueNames spells a path the way the disk does. Macs treat Proj and proj as
+// the same folder, so without this one folder could be protected twice.
+func trueNames(p string) string {
+	d, name := filepath.Dir(p), filepath.Base(p)
+	if d == p {
+		return p
+	}
+	d = trueNames(d)
+	des, err := os.ReadDir(d)
+	if err != nil {
+		return filepath.Join(d, name)
+	}
+	for _, de := range des {
+		if de.Name() == name {
+			return filepath.Join(d, name)
+		}
+	}
+	if want, err := os.Lstat(filepath.Join(d, name)); err == nil {
+		for _, de := range des {
+			if fi, err := de.Info(); err == nil && os.SameFile(fi, want) {
+				return filepath.Join(d, de.Name())
+			}
+		}
+	}
+	return filepath.Join(d, name)
+}
+
 // realPath resolves links. If the end of the path is gone, it resolves the
 // part that is still there.
 func realPath(p string) string {
@@ -171,12 +198,24 @@ func realPath(p string) string {
 		return p
 	}
 	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+		if runtime.GOOS == "darwin" {
+			return trueNames(r)
+		}
+		return r // on Windows this already gives the names as they are on disk
 	}
 	if d := filepath.Dir(p); d != p {
 		return filepath.Join(realPath(d), filepath.Base(p))
 	}
 	return p
+}
+
+func (c *Config) has(id string) bool {
+	for i := range c.Folders {
+		if c.Folders[i].ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // FolderFor finds the protected folder that holds path.
@@ -230,7 +269,7 @@ func Protect(path string, background bool, skip []string) (FolderConf, error) {
 			f.Background = f.Background || background
 			f.Skip = append(f.Skip, skip...)
 			out = *f
-			return nil
+			return os.MkdirAll(filepath.Join(home, "folders", out.ID), 0o700)
 		}
 		slug := strings.Trim(notSlug.ReplaceAllString(filepath.Base(p), "-"), "-")
 		if len(slug) > 32 {
@@ -240,7 +279,7 @@ func Protect(path string, background bool, skip []string) (FolderConf, error) {
 		out = FolderConf{ID: fmt.Sprintf("%s-%x", slug, sum[:5]), Path: p, Background: background, Skip: skip, Added: time.Now()}
 		out.ID = strings.TrimPrefix(out.ID, "-")
 		c.Folders = append(c.Folders, out)
-		return nil
+		return os.MkdirAll(filepath.Join(home, "folders", out.ID), 0o700)
 	})
 	return out, err
 }
@@ -252,26 +291,40 @@ func Forget(id string) error {
 	if err != nil {
 		return err
 	}
-	return EditConfig(func(c *Config) error {
+	dir := filepath.Join(h, "folders", filepath.Base(id))
+	var l *os.File
+	if _, err := os.Stat(dir); err == nil {
+		if l, err = lockPath(filepath.Join(dir, "lock"), 10*time.Second); err != nil {
+			return err
+		}
+		defer l.Close()
+	}
+	// First out of the settings: a save that is waiting for the lock sees that
+	// and stops, instead of filling the store again.
+	err = EditConfig(func(c *Config) error {
 		for i, f := range c.Folders {
-			if f.ID != id {
-				continue
+			if f.ID == id {
+				c.Folders = append(c.Folders[:i], c.Folders[i+1:]...)
+				return nil
 			}
-			dir := filepath.Join(h, "folders", f.ID)
-			if _, err := os.Stat(dir); err == nil {
-				l, err := lockPath(filepath.Join(dir, "lock"), 10*time.Second)
-				if err != nil {
-					return err
-				}
-				(&store{dir: dir}).guard(false)
-				l.Close()
-				if err := os.RemoveAll(dir); err != nil {
-					return err
-				}
-			}
-			c.Folders = append(c.Folders[:i], c.Folders[i+1:]...)
-			return nil
 		}
 		return errors.New("that folder is not protected")
 	})
+	if err != nil || l == nil {
+		return err
+	}
+	(&store{dir: dir}).guard(false)
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, de := range des {
+		if de.Name() != "lock" { // still open, so Windows would refuse
+			if err := os.RemoveAll(filepath.Join(dir, de.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	l.Close()
+	return os.RemoveAll(dir)
 }

@@ -41,13 +41,37 @@ type Activity struct {
 	Exit  *int      `json:"exit,omitempty"`
 }
 
-func (a *Activity) running() bool { return a.End == 0 && a.PID != 0 && pidAlive(a.PID) }
+func (a *Activity) lockFile() string { return "run-" + a.ID + ".lock" }
+
+// running reports whether an activity is still at work. The program running it
+// holds a lock for as long as it lives; a process number alone could belong to
+// something else by now.
+func (t *timeline) running(a *Activity) bool {
+	if a.End != 0 || a.PID == 0 {
+		return false
+	}
+	live, known := t.live[a.ID]
+	if known {
+		return live
+	}
+	if pidAlive(a.PID) {
+		if l, err := os.OpenFile(filepath.Join(t.dir, filepath.Base(a.lockFile())), os.O_RDWR, 0); err == nil {
+			free, err := tryLock(l)
+			live = err == nil && !free
+			l.Close()
+		}
+	}
+	t.live[a.ID] = live
+	return live
+}
 
 // timeline is an append-only log. A torn last line, left by a crash, is skipped.
 type timeline struct {
 	Snaps []Snap
 	Acts  []*Activity
 	Next  int
+	dir   string
+	live  map[string]bool
 }
 
 type tlRec struct {
@@ -57,7 +81,7 @@ type tlRec struct {
 }
 
 func readTimeline(path string) (*timeline, error) {
-	t := &timeline{Next: 1}
+	t := &timeline{Next: 1, dir: filepath.Dir(path), live: map[string]bool{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return t, nil
@@ -144,6 +168,7 @@ type Folder struct {
 	Conf0 *Config
 	dir   string
 	st    *store
+	alive *os.File         // held while an activity of ours runs
 	stats map[string]fstat // from the latest scan
 	keep  bool             // do not clean up: an undo is being prepared or carried out
 	temps []string         // leftovers of an interrupted undo, seen by the latest scan
@@ -159,8 +184,8 @@ func OpenFolder(c *Config, id string) (*Folder, error) {
 			continue
 		}
 		dir := filepath.Join(h, "folders", id)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
+		if _, err := os.Stat(dir); err != nil {
+			return nil, fmt.Errorf("the saved copies of %s are gone (%s); protect the folder again to start over", f.Path, dir)
 		}
 		st, err := openStore(dir)
 		if err != nil {
@@ -187,11 +212,23 @@ func (f *Folder) Begin(a Activity, prog Progress) (*Activity, *Report, error) {
 	if a.ID == "" {
 		a.ID = tmpName()
 	}
+	if a.PID != 0 {
+		if f.alive, err = lockPath(filepath.Join(f.dir, a.lockFile()), time.Second); err != nil {
+			return nil, rep, err
+		}
+	}
 	return &a, rep, f.logAct(&a)
 }
 
 // End saves the folder again and closes the activity.
 func (f *Folder) End(a *Activity, prog Progress) (*Report, error) {
+	defer func() {
+		if f.alive != nil {
+			f.alive.Close()
+			os.Remove(filepath.Join(f.dir, a.lockFile()))
+			f.alive = nil
+		}
+	}()
 	snap, rep, err := f.Save(false, prog)
 	if err != nil {
 		return rep, err

@@ -24,7 +24,8 @@ Everyday use
   undobox protect [FOLDER]        start protecting a folder (now and in the background)
   undobox run -- COMMAND ...      save this folder, then run an agent or command
   undobox list [FOLDER]           show what changed, newest first
-  undobox undo [NUMBER]           go back to before a change (the newest if no number)
+  undobox undo [NUMBER]           go back to before a change (the newest agent change
+                                  if you give no number)
 
 More
   undobox show NUMBER             list the files a change touched
@@ -524,7 +525,7 @@ func undo(args []string) error {
 		if _, _, err := f.Look(progress("Looking at")); err != nil {
 			return err
 		}
-		h, err := f.History(1)
+		h, err := f.History(200)
 		if err != nil {
 			return err
 		}
@@ -532,8 +533,15 @@ func undo(args []string) error {
 			fmt.Println("Nothing to undo: nothing changed since protection started.")
 			return nil
 		}
-		target = h.Rows[0].From
-		fmt.Printf("Newest change: %s, %s: %s\n", when(h.Rows[0].Time), who(&h.Rows[0]), what(&h.Rows[0]))
+		r := &h.Rows[0]
+		for i := range h.Rows { // rather the agent's work than the person's own
+			if h.Rows[i].Kind != "unknown" {
+				r = &h.Rows[i]
+				break
+			}
+		}
+		target = r.From
+		fmt.Printf("Undoing: %s, %s: %s\n", when(r.Time), who(r), what(r))
 	}
 	if *to != "" {
 		res, err := f.CopyTo(target, *to, progress("Copying"))
@@ -646,6 +654,9 @@ func printPlan(p *core.Plan, chosen map[int]bool) {
 		if n > 25 {
 			fmt.Printf("  ... and %d more\n", n-25)
 		}
+	}
+	if len(chosen) > 0 {
+		fmt.Println("Edits you made while an agent was working count as the agent's, so check the list.")
 	}
 	group("Undo will:", func(it *core.Item) bool { return chosen[it.ID] }, false)
 	group("Left alone, because it changed again later and may be your own work (add --all, or --only PATH):",

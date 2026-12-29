@@ -218,7 +218,7 @@ function pickTab(t, items) {
   for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === t);
   $("list").scrollTop = 0;
   $("preview-hint").textContent = {
-    "Will be undone": "Untick anything you want to keep as it is now.",
+    "Will be undone": "Untick anything you want to keep. Edits you made while the agent was working are in this list too.",
     "Maybe your own edits": "These changed again after the agent finished, so they stay as they are unless you tick them.",
     "Cannot be undone": "UndoBox has no saved copy of these, so it leaves them alone.",
   }[t];

@@ -56,6 +56,7 @@ type store struct {
 	room    atomic.Int64 // bytes that may still be written
 	written atomic.Int64
 	noClone atomic.Bool
+	fail    error // a pack could not be finished, so this save must not count
 }
 
 type packWriter struct {
@@ -88,6 +89,12 @@ func (s *store) load() error {
 	if s.trees == nil {
 		s.trees = map[Hash][]Entry{}
 	}
+	aside := map[string]bool{}
+	if b, err := os.ReadFile(filepath.Join(s.dir, "damaged")); err == nil {
+		for _, l := range strings.Fields(string(b)) {
+			aside[l] = true
+		}
+	}
 	des, err := os.ReadDir(filepath.Join(s.dir, "packs"))
 	if err != nil {
 		return err
@@ -104,6 +111,9 @@ func (s *store) load() error {
 		n := int32(len(s.packs))
 		s.packs = append(s.packs, name)
 		for h, l := range recs {
+			if len(aside) > 0 && aside[name+"/"+h.String()] {
+				continue
+			}
 			l.pack = n
 			s.idx[h] = l
 		}
@@ -121,14 +131,16 @@ func (s *store) load() error {
 		if err != nil {
 			continue
 		}
+		fi, err := de.Info()
+		if err != nil || fi.Size() == 0 {
+			continue // emptied by a crash or by someone; treat it as missing
+		}
 		if cloned {
 			s.idx[h] = loc{pack: looseClone}
 			continue
 		}
 		s.idx[h] = loc{pack: loosePack}
-		if fi, err := de.Info(); err == nil {
-			s.used += fi.Size()
-		}
+		s.used += fi.Size()
 	}
 	return nil
 }
@@ -200,7 +212,7 @@ func (s *store) packIndex(name string) (map[Hash]loc, error) {
 func (s *store) begin(room int64) error {
 	s.room.Store(room)
 	s.written.Store(0)
-	s.w = nil
+	s.w, s.fail = nil, nil
 	s.guard(false)
 	tmp := filepath.Join(s.dir, "tmp")
 	des, err := os.ReadDir(tmp)
@@ -314,13 +326,18 @@ func (s *store) appendRec(h Hash, data []byte, enc byte, rlen uint32) error {
 }
 
 // finishPack makes the pack durable and only then gives it its real name.
-func (s *store) finishPack() error {
+func (s *store) finishPack() (err error) {
 	w := s.w
 	if w == nil {
-		return nil
+		return s.fail
 	}
+	defer func() {
+		if err != nil {
+			s.fail = err
+		}
+	}()
 	s.w = nil
-	err := w.b.Flush()
+	err = w.b.Flush()
 	if err == nil {
 		err = w.f.Sync()
 	}
@@ -364,6 +381,9 @@ func (s *store) commit() error {
 	defer s.mu.Unlock()
 	if err := s.finishPack(); err != nil {
 		return err
+	}
+	if s.fail != nil { // an earlier pack of this save was lost
+		return s.fail
 	}
 	return syncDir(filepath.Join(s.dir, "objects"))
 }
@@ -428,7 +448,7 @@ func (s *store) saveOnce(path string) (sf savedFile, stable bool, err error) {
 	h := sha256.New()
 	var out *os.File
 	if cloned {
-		if out, err = os.Open(tmp); err != nil {
+		if out, err = os.OpenFile(tmp, os.O_RDWR, 0); err != nil {
 			return sf, false, err
 		}
 		sf.size, err = io.CopyBuffer(struct{ io.Writer }{h}, struct{ io.Reader }{out}, make([]byte, 1<<20))
@@ -454,9 +474,7 @@ func (s *store) saveOnce(path string) (sf savedFile, stable bool, err error) {
 		}
 		return sf, stable, nil
 	}
-	if !cloned {
-		err = out.Sync()
-	}
+	err = out.Sync()
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -707,6 +725,45 @@ func (s *store) sweep(live map[Hash]bool) error {
 		os.Remove(s.idxPath(names[n]))
 	}
 	return nil
+}
+
+// badLists adds the folder listings under h that cannot be read.
+func (s *store) badLists(h Hash, bad []Hash) []Hash {
+	es, err := s.tree(h)
+	if err != nil {
+		return append(bad, h)
+	}
+	for _, e := range es {
+		if e.Kind == KindDir {
+			bad = s.badLists(e.Hash, bad)
+		}
+	}
+	return bad
+}
+
+// setAside makes the store forget damaged objects.
+func (s *store) setAside(bad []Hash) error {
+	if len(bad) == 0 {
+		return nil
+	}
+	s.guard(false)
+	defer s.guard(true)
+	var list strings.Builder
+	old, _ := os.ReadFile(filepath.Join(s.dir, "damaged"))
+	list.Write(old)
+	for _, h := range bad {
+		if l, err := s.find(h); err != nil {
+			continue
+		} else if l.pack >= 0 {
+			fmt.Fprintf(&list, "%s/%s\n", s.packs[l.pack], h)
+		} else if err := os.Remove(s.loosePath(h, l.pack == looseClone)); err != nil {
+			return err
+		}
+	}
+	if err := writeAtomic(filepath.Join(s.dir, "damaged"), []byte(list.String()), 0o600); err != nil {
+		return err
+	}
+	return s.load()
 }
 
 // verify reads one object and compares it with its hash.

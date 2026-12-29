@@ -78,11 +78,12 @@ func TestCleanRemovesOldPointsOnly(t *testing.T) {
 		}
 		return time.Hour
 	})
-	if freed, err := f.Clean(); err != nil || freed < 3*300<<10/2 {
+	if freed, err := f.Clean(); err != nil || freed < 2*300<<10/2 {
 		t.Fatalf("freed %d, %v", freed, err)
 	}
 	tl, _ := readTimeline(f.tlPath())
-	if len(tl.Snaps) != 3 || tl.Snaps[0].ID != ids[3] {
+	// The newest old point stays too: it was the folder's state until an hour ago.
+	if len(tl.Snaps) != 4 || tl.Snaps[0].ID != ids[2] {
 		t.Fatalf("%d points left", len(tl.Snaps))
 	}
 	if _, bad, err := f.Check(); err != nil || len(bad) > 0 {
