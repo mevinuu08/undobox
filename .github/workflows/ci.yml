@@ -1,8 +1,14 @@
 name: Test and build
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Make a draft release if everything passes
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -79,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -111,8 +117,8 @@ jobs:
           - {on: ubuntu-22.04, built: ubuntu-24.04}
           - {on: ubuntu-22.04-arm, built: ubuntu-24.04-arm}
           - {on: windows-latest, built: windows-latest}
-          - {on: macos-latest, built: macos-latest}
-          - {on: macos-15-intel, built: macos-latest}
+          - {on: macos-latest, built: macos-15-intel}
+          - {on: macos-15-intel, built: macos-15-intel}
     runs-on: ${{ matrix.on }}
     timeout-minutes: 10
     defaults:
@@ -128,10 +134,11 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-0 xvfb
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./scripts/test-package.sh dist/undobox-*
 
-  # For a tag such as v0.1.0, and only if everything above passed: a draft
-  # release. A person looks at it and publishes it.
+  # On request, and only if everything above passed: a draft release with the
+  # files that were just tested. A person looks at it and publishes it, which
+  # also makes the tag. Start it with: gh workflow run ci.yml -f release=true
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.release && github.ref == 'refs/heads/main'
     needs: [test, security, copy-on-write-linux, download]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -145,10 +152,10 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          grep -q "Version = \"${TAG#v}\"" internal/core/config.go
+          version=$(sed -n 's/.*Version = "\(.*\)".*/\1/p' internal/core/config.go)
+          grep -q "undobox-$version-" docs/release-notes.md
           cd dist
           test "$(ls | wc -l)" = 4
           sha256sum * | tee SHA256SUMS.txt
-          gh release create "$TAG" --draft --verify-tag --title "UndoBox ${TAG#v}" --notes-file ../docs/release-notes.md *
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "UndoBox $version" --notes-file ../docs/release-notes.md *
