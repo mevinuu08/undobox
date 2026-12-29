@@ -27,11 +27,13 @@ const (
 	packMagic  = "UNDOBOX1"
 	recHeader  = sha256.Size + 1 + 4 + 4
 	idxRec     = sha256.Size + 8 + 4 + 4 + 1
-	cloneExt   = ".c"
+	cloneExt   = ".c" // shares its space with the file itself
+	zstdExt    = ".z" // compressed
 	encRaw     = 0
 	encZstd    = 1
 	loosePack  = -1
 	looseClone = -2
+	looseZstd  = -3
 )
 
 type loc struct {
@@ -51,6 +53,7 @@ type store struct {
 	open  map[int32]*os.File
 	w     *packWriter
 	trees map[Hash][]Entry
+	seen  string // what the disk looked like when the index was read
 
 	used    int64        // bytes that count against the space limit
 	room    atomic.Int64 // bytes that may still be written
@@ -60,10 +63,11 @@ type store struct {
 }
 
 type packWriter struct {
-	f    *os.File
-	b    *bufio.Writer
-	off  int64
-	recs map[Hash]loc
+	f      *os.File
+	b      *bufio.Writer
+	off    int64
+	pushed int64 // up to here the disk has been told to start writing
+	recs   map[Hash]loc
 }
 
 var (
@@ -81,9 +85,29 @@ func openStore(dir string) (*store, error) {
 	return s, s.load()
 }
 
+// loadIfNew reads the index unless it is still right. Call it with the folder
+// lock held, so nothing can change in between.
+func (s *store) loadIfNew() error {
+	var now string
+	for _, n := range []string{"packs", "objects", "damaged"} {
+		if fi, err := os.Stat(filepath.Join(s.dir, n)); err == nil {
+			now += fmt.Sprint(fi.ModTime().UnixNano(), " ", fi.Size(), " ")
+		}
+	}
+	if now == s.seen {
+		return nil
+	}
+	err := s.load()
+	if err == nil {
+		s.seen = now
+	}
+	return err
+}
+
 func (s *store) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.seen = ""
 	s.closeFiles()
 	s.idx, s.packs, s.open, s.used = map[Hash]loc{}, nil, map[int32]*os.File{}, 0
 	if s.trees == nil {
@@ -126,7 +150,12 @@ func (s *store) load() error {
 		return err
 	}
 	for _, de := range des {
-		name, cloned := strings.CutSuffix(de.Name(), cloneExt)
+		kind, name := int32(loosePack), de.Name()
+		if n, ok := strings.CutSuffix(name, cloneExt); ok {
+			kind, name = looseClone, n
+		} else if n, ok := strings.CutSuffix(name, zstdExt); ok {
+			kind, name = looseZstd, n
+		}
 		h, err := parseHash(name)
 		if err != nil {
 			continue
@@ -135,12 +164,10 @@ func (s *store) load() error {
 		if err != nil || fi.Size() == 0 {
 			continue // emptied by a crash or by someone; treat it as missing
 		}
-		if cloned {
-			s.idx[h] = loc{pack: looseClone}
-			continue
+		s.idx[h] = loc{pack: kind}
+		if kind != looseClone {
+			s.used += fi.Size()
 		}
-		s.idx[h] = loc{pack: loosePack}
-		s.used += fi.Size()
 	}
 	return nil
 }
@@ -161,10 +188,13 @@ func (s *store) close() {
 func (s *store) packPath(name string) string { return filepath.Join(s.dir, "packs", name+".pack") }
 func (s *store) idxPath(name string) string  { return filepath.Join(s.dir, "packs", name+".idx") }
 
-func (s *store) loosePath(h Hash, cloned bool) string {
+func (s *store) loosePath(h Hash, kind int32) string {
 	p := filepath.Join(s.dir, "objects", h.String())
-	if cloned {
+	switch kind {
+	case looseClone:
 		p += cloneExt
+	case looseZstd:
+		p += zstdExt
 	}
 	return p
 }
@@ -213,7 +243,6 @@ func (s *store) begin(room int64) error {
 	s.room.Store(room)
 	s.written.Store(0)
 	s.w, s.fail = nil, nil
-	s.guard(false)
 	tmp := filepath.Join(s.dir, "tmp")
 	des, err := os.ReadDir(tmp)
 	if err != nil {
@@ -233,7 +262,10 @@ func (s *store) guard(on bool) {
 		mode = 0o500
 	}
 	for _, d := range []string{"packs", "objects"} {
-		os.Chmod(filepath.Join(s.dir, d), mode)
+		p := filepath.Join(s.dir, d)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm() != mode {
+			os.Chmod(p, mode)
+		}
 	}
 }
 
@@ -320,6 +352,10 @@ func (s *store) appendRec(h Hash, data []byte, enc byte, rlen uint32) error {
 	}
 	s.w.recs[h] = loc{off: s.w.off + recHeader, clen: uint32(len(data)), rlen: rlen, enc: enc}
 	s.w.off += recHeader + int64(len(data))
+	if s.w.off-s.w.pushed > 8<<20 { // so that less is left to wait for at the end
+		startWriting(s.w.f)
+		s.w.pushed = s.w.off
+	}
 	s.written.Add(recHeader + int64(len(data)))
 	crashPoint("pack-write")
 	return nil
@@ -350,6 +386,7 @@ func (s *store) finishPack() (err error) {
 	}
 	crashPoint("pack-synced")
 	name := tmpName()
+	s.guard(false)
 	os.Chmod(w.f.Name(), 0o400)
 	if err := os.Rename(w.f.Name(), s.packPath(name)); err != nil {
 		return err
@@ -391,15 +428,16 @@ func (s *store) commit() error {
 type savedFile struct {
 	hash        Hash
 	size, mtime int64
+	mode        uint32
 	unstable    bool // it kept changing while it was being read
 }
 
 // saveFile stores one file's content. It reads the file again if it changes
 // meanwhile, so half-written content is only kept when nothing else works.
-func (s *store) saveFile(path string) (sf savedFile, err error) {
+func (s *store) saveFile(dir *os.Root, name string) (sf savedFile, err error) {
 	for try := 0; try < 3; try++ {
 		var stable bool
-		if sf, stable, err = s.saveOnce(path); err != nil || stable {
+		if sf, stable, err = s.saveOnce(dir, name); err != nil || stable {
 			return sf, err
 		}
 	}
@@ -407,8 +445,8 @@ func (s *store) saveFile(path string) (sf savedFile, err error) {
 	return sf, nil
 }
 
-func (s *store) saveOnce(path string) (sf savedFile, stable bool, err error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|openNoFollow, 0)
+func (s *store) saveOnce(dir *os.Root, name string) (sf savedFile, stable bool, err error) {
+	f, err := dir.OpenFile(name, os.O_RDONLY|openNoFollow, 0)
 	if err != nil {
 		return sf, false, err
 	}
@@ -418,15 +456,16 @@ func (s *store) saveOnce(path string) (sf savedFile, stable bool, err error) {
 		return sf, false, err
 	}
 	if !before.Mode().IsRegular() {
-		return sf, false, fmt.Errorf("%s", noteOdd)
+		return sf, false, errors.New(noteOdd)
 	}
 	same := func() bool {
 		after, err := f.Stat()
-		return err == nil && after.Size() == before.Size() && after.ModTime().Equal(before.ModTime()) && sf.size == before.Size()
+		return err == nil && after.Size() == before.Size() && after.ModTime().Equal(before.ModTime()) &&
+			after.Mode() == before.Mode() && sf.size == before.Size()
 	}
-	sf.mtime = before.ModTime().UnixNano()
+	sf.mtime, sf.mode = before.ModTime().UnixNano(), entryMode(before)
 	if before.Size() <= smallFile {
-		raw, err := io.ReadAll(io.LimitReader(f, 4*smallFile))
+		raw, err := readSmall(f, before.Size())
 		if err != nil {
 			return sf, false, err
 		}
@@ -436,30 +475,52 @@ func (s *store) saveOnce(path string) (sf savedFile, stable bool, err error) {
 	}
 
 	tmp := filepath.Join(s.dir, "tmp", tmpName())
-	cloned := false
+	kind := int32(loosePack)
 	if !s.noClone.Load() {
 		if err := cloneInto(f, tmp); err == nil {
-			cloned = true
+			kind = looseClone
 		} else {
 			s.noClone.Store(true) // this disk cannot do it; do not try for every file
 		}
 	}
 	defer os.Remove(tmp) // does nothing once the file has been moved into place
 	h := sha256.New()
+	buf := make([]byte, 1<<20)
 	var out *os.File
-	if cloned {
+	var reserved, stored int64
+	if kind == looseClone {
 		if out, err = os.OpenFile(tmp, os.O_RDWR, 0); err != nil {
 			return sf, false, err
 		}
-		sf.size, err = io.CopyBuffer(struct{ io.Writer }{h}, struct{ io.Reader }{out}, make([]byte, 1<<20))
+		sf.size, err = io.CopyBuffer(struct{ io.Writer }{h}, struct{ io.Reader }{out}, buf)
 	} else {
-		if err := s.reserve(before.Size()); err != nil {
-			return sf, false, err
+		if s.reserve(before.Size()) != nil {
+			// No room for a copy, but perhaps there is one already.
+			sf.size, err = io.CopyBuffer(struct{ io.Writer }{h}, struct{ io.Reader }{f}, buf)
+			copy(sf.hash[:], h.Sum(nil))
+			if err == nil && !s.has(sf.hash) {
+				err = errNoRoom
+			}
+			return sf, same(), err
 		}
+		reserved = before.Size()
+		defer func() { s.room.Add(reserved - stored) }()
 		if out, err = os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err != nil {
 			return sf, false, err
 		}
-		sf.size, err = io.CopyBuffer(io.MultiWriter(out, h), struct{ io.Reader }{f}, make([]byte, 1<<20))
+		var to io.Writer = out
+		var z *zstd.Encoder
+		if head := buf[:128<<10]; compresses(f, head) {
+			if z, err = zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1)); err == nil {
+				kind, to = looseZstd, z
+			}
+		}
+		sf.size, err = io.CopyBuffer(io.MultiWriter(to, h), struct{ io.Reader }{f}, buf)
+		if z != nil {
+			if cerr := z.Close(); err == nil {
+				err = cerr
+			}
+		}
 	}
 	if err != nil {
 		out.Close()
@@ -469,33 +530,59 @@ func (s *store) saveOnce(path string) (sf savedFile, stable bool, err error) {
 	stable = same()
 	if s.has(sf.hash) {
 		out.Close()
-		if !cloned {
-			s.room.Add(before.Size())
-		}
 		return sf, stable, nil
 	}
 	err = out.Sync()
+	if fi, serr := out.Stat(); err == nil && serr == nil {
+		if kind != looseClone {
+			stored = fi.Size()
+		}
+	} else if err == nil {
+		err = serr
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
+		stored = 0
 		return sf, false, err
 	}
 	os.Chmod(tmp, 0o400)
+	s.guard(false)
 	crashPoint("object-rename")
-	if err := os.Rename(tmp, s.loosePath(sf.hash, cloned)); err != nil {
+	if err := os.Rename(tmp, s.loosePath(sf.hash, kind)); err != nil {
+		stored = 0
 		return sf, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cloned {
-		s.idx[sf.hash] = loc{pack: looseClone}
-	} else {
-		s.idx[sf.hash] = loc{pack: loosePack}
-		s.used += sf.size
-		s.written.Add(sf.size)
-	}
+	s.idx[sf.hash] = loc{pack: kind}
+	s.used += stored
+	s.written.Add(stored)
 	return sf, stable, nil
+}
+
+// compresses tries the beginning of a file.
+func compresses(f *os.File, head []byte) bool {
+	n, err := f.ReadAt(head, 0)
+	if n == 0 || err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	return len(zenc.EncodeAll(head[:n], nil)) < n-n/8
+}
+
+// readSmall reads a file whose size is known, usually with a single read. If
+// the size is not right, the caller notices and reads the file again.
+func readSmall(f *os.File, size int64) ([]byte, error) {
+	if size == 0 { // some special filesystems say 0 for files that are not empty
+		return io.ReadAll(io.LimitReader(f, 4*smallFile))
+	}
+	b := make([]byte, size)
+	n, err := io.ReadFull(f, b)
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return b[:n], err
 }
 
 // packFile returns an open pack. Handles stay open for speed.
@@ -536,11 +623,17 @@ func (s *store) find(h Hash) (loc, error) {
 }
 
 func (s *store) readRec(l loc) ([]byte, error) {
-	b := make([]byte, l.clen)
+	var b []byte
 	for try := 0; ; try++ {
 		f, err := s.packFile(l.pack)
 		if err != nil {
 			return nil, err
+		}
+		if b == nil { // a damaged size must not cost gigabytes of memory
+			if fi, err := f.Stat(); err == nil && (l.off < 0 || l.off > fi.Size() || int64(l.clen) > fi.Size()-l.off) {
+				return nil, errCorrupt
+			}
+			b = make([]byte, l.clen)
 		}
 		if _, err = f.ReadAt(b, l.off); err == nil {
 			return b, nil
@@ -558,7 +651,11 @@ func (s *store) get(h Hash) ([]byte, error) {
 	}
 	var raw []byte
 	if l.pack < 0 {
-		raw, err = os.ReadFile(s.loosePath(h, l.pack == looseClone))
+		var in io.ReadCloser
+		if in, err = s.openLoose(h, l.pack); err == nil {
+			raw, err = io.ReadAll(io.LimitReader(in, 1<<30))
+			in.Close()
+		}
 	} else {
 		raw, err = s.readRec(l)
 		if errors.Is(err, os.ErrNotExist) { // tidied away by another process: look again
@@ -571,7 +668,7 @@ func (s *store) get(h Hash) ([]byte, error) {
 			raw, err = s.readRec(l)
 		}
 		if err == nil && l.enc == encZstd {
-			raw, err = zdec.DecodeAll(raw, make([]byte, 0, l.rlen))
+			raw, err = zdec.DecodeAll(raw, make([]byte, 0, min(l.rlen, 4<<20)))
 		}
 	}
 	if err != nil {
@@ -583,9 +680,30 @@ func (s *store) get(h Hash) ([]byte, error) {
 	return raw, nil
 }
 
+// openLoose reads a big saved copy, whichever way it is kept.
+func (s *store) openLoose(h Hash, kind int32) (io.ReadCloser, error) {
+	in, err := os.Open(s.loosePath(h, kind))
+	if err != nil || kind != looseZstd {
+		return in, err
+	}
+	z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(64<<20))
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	return unpacker{z, in}, nil
+}
+
+type unpacker struct {
+	*zstd.Decoder
+	file *os.File
+}
+
+func (u unpacker) Close() error { u.Decoder.Close(); return u.file.Close() }
+
 // writeTo puts content into a new file at out. The file only counts once
 // writeTo returns without an error, which includes a hash check.
-func (s *store) writeTo(h Hash, out *os.File) error {
+func (s *store) writeTo(h Hash, size int64, out *os.File) error {
 	l, err := s.find(h)
 	if err != nil {
 		return err
@@ -597,17 +715,18 @@ func (s *store) writeTo(h Hash, out *os.File) error {
 		}
 		return err
 	}
-	in, err := os.Open(s.loosePath(h, l.pack == looseClone))
+	in, err := s.openLoose(h, l.pack)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 	sum := sha256.New()
-	if cloneRange(in, out) == nil {
-		_, err = io.CopyBuffer(struct{ io.Writer }{sum}, struct{ io.Reader }{in}, make([]byte, 1<<20))
-	} else {
-		_, err = io.CopyBuffer(io.MultiWriter(out, sum), struct{ io.Reader }{in}, make([]byte, 1<<20))
+	from := struct{ io.Reader }{io.LimitReader(in, size+1)} // a damaged copy must not fill the disk
+	to := io.MultiWriter(out, sum)
+	if f, ok := in.(*os.File); ok && cloneRange(f, out) == nil {
+		to = struct{ io.Writer }{sum}
 	}
+	_, err = io.CopyBuffer(to, from, make([]byte, 1<<20))
 	if err == nil && Hash(sum.Sum(nil)) != h {
 		err = errCorrupt
 	}
@@ -668,12 +787,13 @@ func (s *store) sweep(live map[Hash]bool) error {
 	if err := s.finishPack(); err != nil {
 		return err
 	}
+	s.guard(false)
 	liveBytes := make([]int64, len(s.packs))
 	byPack := make([][]Hash, len(s.packs))
 	for h, l := range s.idx {
 		if l.pack < 0 {
 			if !live[h] {
-				os.Remove(s.loosePath(h, l.pack == looseClone))
+				os.Remove(s.loosePath(h, l.pack))
 			}
 		} else if live[h] {
 			liveBytes[l.pack] += recHeader + int64(l.clen)
@@ -727,20 +847,6 @@ func (s *store) sweep(live map[Hash]bool) error {
 	return nil
 }
 
-// badLists adds the folder listings under h that cannot be read.
-func (s *store) badLists(h Hash, bad []Hash) []Hash {
-	es, err := s.tree(h)
-	if err != nil {
-		return append(bad, h)
-	}
-	for _, e := range es {
-		if e.Kind == KindDir {
-			bad = s.badLists(e.Hash, bad)
-		}
-	}
-	return bad
-}
-
 // setAside makes the store forget damaged objects.
 func (s *store) setAside(bad []Hash) error {
 	if len(bad) == 0 {
@@ -756,7 +862,7 @@ func (s *store) setAside(bad []Hash) error {
 			continue
 		} else if l.pack >= 0 {
 			fmt.Fprintf(&list, "%s/%s\n", s.packs[l.pack], h)
-		} else if err := os.Remove(s.loosePath(h, l.pack == looseClone)); err != nil {
+		} else if err := os.Remove(s.loosePath(h, l.pack)); err != nil {
 			return err
 		}
 	}
@@ -776,7 +882,7 @@ func (s *store) verify(h Hash) error {
 		_, err = s.get(h)
 		return err
 	}
-	in, err := os.Open(s.loosePath(h, l.pack == looseClone))
+	in, err := s.openLoose(h, l.pack)
 	if err != nil {
 		return err
 	}

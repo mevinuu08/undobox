@@ -39,3 +39,11 @@ func cloudOnly(fi fs.FileInfo) bool {
 func syncTree(string) error { return unix.Sync() }
 
 const syncEachFile = false
+
+func startWriting(*os.File) {}
+
+// chmodFolder changes a folder that cannot be opened for reading. It never
+// follows a link.
+func chmodFolder(path string, mode os.FileMode) error {
+	return unix.Fchmodat(unix.AT_FDCWD, path, modeBits(mode), unix.AT_SYMLINK_NOFOLLOW)
+}

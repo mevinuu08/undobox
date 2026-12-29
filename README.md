@@ -38,7 +38,7 @@ After a restart of your computer the background check is off, unless you turn on
 
 ### Better protection
 
-The background check can miss a file that was made and destroyed within the same few seconds. It also cannot tell the agent's changes from yours. After a very large change it also rests longer, about 1 second for every 512 KB it saved. These two ways are better, because UndoBox then saves right before the agent acts and knows which changes came from it:
+The background check can miss a file that was made and destroyed within the same few seconds. It also cannot tell the agent's changes from yours. After a very large change it also rests longer (five minutes at most, and the window says so). These two ways are better, because UndoBox then saves right before the agent acts and knows which changes came from it:
 
 - **Claude Code:** in the settings, turn on **Save before every Claude Code step** (or run `undobox hook install`). This only covers your protected folders. If Claude Code edits a file somewhere else, UndoBox says that it is not protected.
 - **Any agent you start from a terminal:** put `undobox run --` in front of it:
@@ -73,7 +73,9 @@ Please read this part.
 - **Saved copies are not encrypted.** They contain everything in the folder, passwords too. Only your user account can read them.
 - **Some files are not saved.** Files over 1 GB, online-only files (OneDrive, iCloud), files you have no permission to read, and special files such as pipes. UndoBox tells you which ones, and never deletes something it could not save first.
 - **There is a space limit.** 20 GB per folder and 30 days by default. The last 24 hours are never thrown away to make room. If space runs out, new files are not saved, and UndoBox says so.
-- **Some details are not restored:** the owner of a file, extended attributes, access lists, Mac tags, hard links (they come back as separate files) and folder dates. If an agent locked files away and you undo that, undoing the undo does not lock them again. On Windows, only the read-only mark is restored, not detailed permissions.
+- **Some details are not restored:** the owner of a file, extended attributes, access lists, Mac tags, hard links (they come back as separate files), the "runs as its owner" mark on programs that belong to someone else and folder dates. If an agent locked files away and you undo that, undoing the undo does not lock them again. On Windows, only the read-only mark is restored, not detailed permissions.
+- **Access lists make a difference.** If you use them (`setfacl`) to hide a file from its own group, that group may read the file after an undo.
+- **Some programs change files without the system noticing the time.** This is rare (writable memory maps). `undobox check` makes the next save read every file again.
 - **On Windows**, a change that keeps both the size and the date of a file is not noticed. Links need Developer Mode. Files that another program has open cannot be replaced; UndoBox lists them.
 - **Unplugged drives.** If the folder is on a drive that is not connected, it can look as if everything was deleted. Connect the drive before you press Undo.
 - **You cannot protect your whole home folder or disk.** Choose the folder your agent works in.
@@ -94,7 +96,7 @@ Every restored file matched the original.
 
 Run it yourself: `go run ./scripts/measure`
 
-On disks that can share data between copies (Mac APFS, Linux Btrfs and XFS, Windows Dev Drive), files over 256 KB take no extra space until they change. On other disks UndoBox keeps each different file once and compresses small ones.
+On disks that can share data between copies (Mac APFS, Linux Btrfs and XFS, Windows Dev Drive), files over 256 KB take no extra space until they change. On other disks UndoBox keeps each different file once and compresses what can be compressed.
 
 ## How it differs from other tools
 
@@ -129,7 +131,7 @@ The code: `internal/core` is the engine, `internal/agent` holds the background c
 go test ./internal/...
 ```
 
-A script plays the rogue agent: it deletes, overwrites, renames, locks and replaces files with shell commands. The tests then compare every file's hash, permissions and date with the original. Others kill UndoBox in the middle of saves and undos, edit files after the agent, damage a saved copy, and plant links that lead outside. `scripts/test-cow.sh` repeats the main tests on a real Btrfs disk, and on XFS where the system supports it. All tests use temporary folders.
+A script plays the rogue agent: it deletes, overwrites, renames, locks and replaces files with shell commands. The tests then compare every file's hash, permissions and date with the original. Others kill UndoBox in the middle of saves and undos, edit files after the agent, damage a saved copy, plant links that lead outside, and swap folders for links at the worst moment. Random file histories are played back and compared, and hundreds of thousands of damaged store files are fed in. `scripts/test-cow.sh` repeats the main tests on a real Btrfs disk, and on XFS where the system supports it. All tests use temporary folders.
 
 ## Remove it
 

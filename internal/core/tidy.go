@@ -146,6 +146,8 @@ func (f *Folder) Clean() (freed int64, err error) {
 
 // Check reads every saved copy again and compares it with its hash. Damaged
 // copies are set aside, so the next save stores those files again if it can.
+// That save also reads every file in the folder again, even those that look
+// unchanged: a program can alter a file without the system noting the time.
 func (f *Folder) Check() (objects int, bad []string, err error) {
 	l, err := f.lock()
 	if err != nil {
@@ -159,20 +161,36 @@ func (f *Folder) Check() (objects int, bad []string, err error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	f.st.trees = map[Hash][]Entry{} // read the disk, not our memory
 	names := map[Hash]string{}
 	var damaged []Hash
-	f.st.trees = map[Hash][]Entry{} // read the disk, not our memory
-	for i := range t.Snaps {
-		m := map[string]*Entry{}
-		if err := f.st.flatten(t.Snaps[i].root(), "", m); err != nil {
-			bad = append(bad, "the file list of saved point "+t.Snaps[i].Time.Format(time.DateTime))
-			damaged = f.st.badLists(t.Snaps[i].root(), damaged)
-			continue
+	fine := map[Hash]bool{} // listings seen so far; most points share most of them
+	var visit func(h Hash, prefix string) bool
+	visit = func(h Hash, prefix string) bool {
+		if ok, seen := fine[h]; seen {
+			return ok
 		}
-		for p, e := range m {
-			if e.Kind == KindFile {
-				names[e.Hash] = p
+		es, err := f.st.tree(h)
+		if err != nil {
+			damaged = append(damaged, h)
+		}
+		ok := err == nil
+		for i := range es {
+			switch e := &es[i]; e.Kind {
+			case KindFile:
+				if _, seen := names[e.Hash]; !seen {
+					names[e.Hash] = prefix + e.Name
+				}
+			case KindDir:
+				ok = visit(e.Hash, prefix+e.Name+"/") && ok
 			}
+		}
+		fine[h] = ok
+		return ok
+	}
+	for i := range t.Snaps {
+		if !visit(t.Snaps[i].root(), "") {
+			bad = append(bad, "the file list of saved point "+t.Snaps[i].Time.Format(time.DateTime))
 		}
 	}
 	for h, p := range names {
@@ -181,5 +199,7 @@ func (f *Folder) Check() (objects int, bad []string, err error) {
 			damaged = append(damaged, h)
 		}
 	}
+	os.Remove(f.cachePath())
+	f.cache, f.cacheSeen = nil, nil
 	return len(names), bad, f.st.setAside(damaged)
 }

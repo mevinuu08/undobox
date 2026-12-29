@@ -4,12 +4,28 @@ package core
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+const badInName = "/\x00"
+
+func ownership(fi fs.FileInfo) (mine, myGroup bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid(), ok && int(st.Gid) == os.Getegid()
+}
+
+// hardLinks counts the names a file has.
+func hardLinks(fi fs.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Nlink)
+	}
+	return 1
+}
 
 const openNoFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 

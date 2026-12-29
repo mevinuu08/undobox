@@ -95,6 +95,8 @@ type FolderView struct {
 	Background bool        `json:"background"`
 	Glance     core.Glance `json:"glance"`
 	Checked    time.Time   `json:"checked"`
+	Rests      bool        `json:"rests"` // until next, after a big save
+	Next       time.Time   `json:"next"`
 	Error      string      `json:"error"`
 }
 
@@ -122,6 +124,8 @@ func (a *App) State() (*State, error) {
 		v := FolderView{ID: f.ID, Name: core.Show(filepath.Base(f.Path)), Path: core.Show(f.Path), Background: f.Background, Glance: core.Look(f.ID, f.Path)}
 		if g != nil {
 			v.Checked, v.Error = g.Folders[f.ID].Checked, g.Folders[f.ID].Error
+			v.Next = g.Folders[f.ID].Next
+			v.Rests = time.Until(v.Next) > 0
 		}
 		s.Folders = append(s.Folders, v)
 	}
@@ -265,6 +269,9 @@ func (a *App) Reveal(id string) error {
 	}
 	for _, f := range c.Folders {
 		if f.ID == id {
+			if fi, err := os.Stat(f.Path); err != nil || !fi.IsDir() {
+				return errors.New("the folder is not there right now")
+			}
 			tool := map[string]string{"windows": "explorer", "darwin": "open"}[runtime.GOOS]
 			if tool == "" {
 				tool = "xdg-open"

@@ -14,6 +14,9 @@ type change struct {
 // diff lists everything that differs between two folder listings. Unchanged
 // subfolders have equal hashes and are skipped without being read.
 func (s *store) diff(a, b Hash, prefix string, out *[]change) error {
+	if len(*out) > maxEntries {
+		return errCorrupt
+	}
 	if a == b {
 		return nil
 	}
@@ -76,21 +79,37 @@ func (s *store) changes(a, b *Snap) ([]change, error) {
 	return out, err
 }
 
+// maxEntries stops a damaged list that would unfold without end.
+const maxEntries = 20_000_000
+
 func (s *store) flatten(h Hash, prefix string, m map[string]*Entry) error {
-	es, err := s.tree(h)
-	if err != nil {
-		return err
-	}
-	for i := range es {
-		e := &es[i]
-		m[prefix+e.Name] = e
-		if e.Kind == KindDir {
-			if err := s.flatten(e.Hash, prefix+e.Name+"/", m); err != nil {
-				return err
+	return s.walk(h, prefix, func(p string, e *Entry) { m[p] = e })
+}
+
+// walk visits everything in a saved folder.
+func (s *store) walk(h Hash, prefix string, fn func(p string, e *Entry)) error {
+	left := maxEntries
+	var dir func(h Hash, prefix string) error
+	dir = func(h Hash, prefix string) error {
+		es, err := s.tree(h)
+		if err != nil {
+			return err
+		}
+		if left -= len(es); left < 0 {
+			return errCorrupt
+		}
+		for i := range es {
+			e := &es[i]
+			fn(prefix+e.Name, e)
+			if e.Kind == KindDir {
+				if err := dir(e.Hash, prefix+e.Name+"/"); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
 	}
-	return nil
+	return dir(h, prefix)
 }
 
 // renames pairs a file that vanished with a new one that has the same content.
@@ -307,15 +326,17 @@ func (f *Folder) UnsavedNow() ([]Unsaved, error) {
 	if err != nil || t.last() == nil {
 		return nil, err
 	}
-	m := map[string]*Entry{}
-	if err := f.st.flatten(t.last().root(), "", m); err != nil {
-		return nil, err
-	}
 	out := []Unsaved{}
-	for p, e := range m {
+	if t.last().Unsaved == 0 {
+		return out, nil
+	}
+	err = f.st.walk(t.last().root(), "", func(p string, e *Entry) {
 		if e.Kind == KindUnsaved {
 			out = append(out, Unsaved{Path: Show(p), Reason: e.Note, Size: e.Size, Dir: e.Was == 'd'})
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil

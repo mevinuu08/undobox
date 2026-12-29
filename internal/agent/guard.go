@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 type FolderState struct {
 	Checked time.Time `json:"checked"`
+	Next    time.Time `json:"next"` // when it is looked at again, if that is not soon
 	Error   string    `json:"error,omitempty"`
 }
 
@@ -47,13 +49,17 @@ func Guard() *GuardState {
 
 // Pause is the wait after a check. It keeps the work under about 5% of the
 // time, and slows down when large files keep changing, so they do not fill
-// the disk.
-func Pause(r *core.Report) time.Duration {
+// the disk. It never rests for more than five minutes. A large folder where
+// nothing has happened for a while is looked at less often, to spare the battery.
+func Pause(r *core.Report, quiet time.Duration) time.Duration {
 	const least, perSec = 3 * time.Second, 512 << 10
 	if r == nil {
 		return 10 * time.Second
 	}
-	return max(least, 20*r.Took, time.Duration(r.NewBytes/perSec)*time.Second)
+	if quiet > 2*time.Minute {
+		return max(least, min(100*r.Took, 15*time.Second))
+	}
+	return min(max(least, 20*r.Took, time.Duration(r.NewBytes/perSec)*time.Second), 5*time.Minute)
 }
 
 // RunGuard checks all background folders until ctx ends or StopGuard is
@@ -74,6 +80,10 @@ func RunGuard(ctx context.Context) error {
 	defer os.Remove(guardFile("guard.json"))
 	state := GuardState{PID: os.Getpid(), Folders: map[string]FolderState{}}
 	next := map[string]time.Time{}
+	folders := map[string]*core.Folder{} // kept, because they remember the last state
+	changed := map[string]time.Time{}
+	var told string
+	var toldAt time.Time
 	for {
 		c, err := core.LoadConfig()
 		if err == nil {
@@ -86,31 +96,54 @@ func RunGuard(ctx context.Context) error {
 					seen[fc.ID] = state.Folders[fc.ID]
 					continue
 				}
-				rep, err := saveOnce(c, fc.ID)
+				rep, err := saveOnce(folders, c, fc)
 				st := FolderState{Checked: time.Now()}
 				if err != nil {
 					st.Error, st.Checked = err.Error(), state.Folders[fc.ID].Checked
 				}
+				if err != nil || rep.New || changed[fc.ID].IsZero() {
+					changed[fc.ID] = time.Now()
+				}
+				rest := Pause(rep, time.Since(changed[fc.ID]))
+				next[fc.ID] = time.Now().Add(rest)
+				if rest > 30*time.Second {
+					st.Next = next[fc.ID]
+				}
 				seen[fc.ID] = st
-				next[fc.ID] = time.Now().Add(Pause(rep))
 				if stopping() {
 					return nil
 				}
 			}
 			state.Folders = seen
+			for id := range folders {
+				if _, ok := seen[id]; !ok {
+					delete(folders, id)
+				}
+			}
 		}
+		// Tell the window when something is new, else once a minute: writing
+		// every second would keep the disk awake.
+		news := []string{}
+		for id, st := range state.Folders {
+			news = append(news, id+" "+st.Next.String()+" "+st.Error)
+		}
+		slices.Sort(news)
+		now := strings.Join(news, "\n")
 		state.Beat = time.Now()
-		if b, err := json.Marshal(state); err == nil {
+		if now == told && time.Since(toldAt) < time.Minute {
+			// nothing to tell
+		} else if b, err := json.Marshal(state); err == nil {
+			told, toldAt = now, time.Now()
 			tmp := guardFile("guard.json.tmp")
 			if os.WriteFile(tmp, b, 0o600) == nil {
 				os.Rename(tmp, guardFile("guard.json"))
 			}
 		}
-		for i := 0; i < 4; i++ {
+		for range 2 {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(500 * time.Millisecond):
 			}
 			if stopping() {
 				return nil
@@ -124,13 +157,22 @@ func stopping() bool {
 	return err == nil
 }
 
-func saveOnce(c *core.Config, id string) (*core.Report, error) {
-	f, err := core.OpenFolder(c, id)
-	if err != nil {
-		return nil, err
+func saveOnce(folders map[string]*core.Folder, c *core.Config, fc core.FolderConf) (*core.Report, error) {
+	f := folders[fc.ID]
+	if f == nil {
+		var err error
+		if f, err = core.OpenFolder(c, fc.ID); err != nil {
+			return nil, err
+		}
 	}
+	f.Conf, f.Conf0 = fc, c
 	defer f.Close()
 	_, rep, err := f.Save(true, nil)
+	if err != nil || rep.New {
+		delete(folders, fc.ID) // start afresh, so that memory does not grow
+	} else {
+		folders[fc.ID] = f
+	}
 	return rep, err
 }
 
@@ -156,6 +198,9 @@ func guardCommand() (string, []string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", nil, err
+	}
+	if strings.ContainsAny(exe, "\r\n") {
+		return "", nil, errors.New("the path of the program holds a line break; move it to another folder")
 	}
 	isApp := strings.HasPrefix(filepath.Base(exe), "UndoBoxApp")
 	if runtime.GOOS == "windows" {

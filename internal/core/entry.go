@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"strings"
 )
 
 type Hash [sha256.Size]byte
@@ -71,6 +72,21 @@ func modeBits(m fs.FileMode) uint32 {
 		b |= 0o1000
 	}
 	return b
+}
+
+// entryMode is what undo gives back. A program that runs as its owner (setuid)
+// must not start running as the person who presses Undo, so that mark is only
+// kept on their own files.
+func entryMode(fi fs.FileInfo) uint32 {
+	m := modeBits(fi.Mode())
+	if m&0o6000 != 0 && fi.Mode().IsRegular() {
+		if mine, myGroup := ownership(fi); !mine {
+			m &^= 0o6000
+		} else if !myGroup {
+			m &^= 0o2000
+		}
+	}
+	return m
 }
 
 func fileMode(b uint32) fs.FileMode {
@@ -203,6 +219,9 @@ func decodeTree(b []byte) ([]Entry, error) {
 			e.Was, e.Note, e.Size, e.MTime = r.byte(), r.str(), r.int(), r.int()
 		default:
 			return nil, errCorrupt
+		}
+		if e.Name == "" || e.Name == "." || e.Name == ".." || strings.ContainsAny(e.Name, badInName) {
+			return nil, errCorrupt // no disk has such a name; it could lead elsewhere
 		}
 		es = append(es, e)
 	}

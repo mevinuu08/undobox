@@ -1,13 +1,15 @@
 package core
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -24,7 +26,31 @@ type Snap struct {
 	Gone    bool      `json:"gone,omitempty"` // the folder itself did not exist
 }
 
-func (s *Snap) root() Hash { h, _ := parseHash(s.Root); return h }
+// root never returns the empty hash, which means "no folder": a damaged entry
+// must end in an error, not look like a folder without files.
+func (s *Snap) root() Hash {
+	h, err := parseHash(s.Root)
+	if err != nil || h == (Hash{}) {
+		return sha256.Sum256([]byte("damaged"))
+	}
+	return h
+}
+
+// short keeps what other programs tell us within bounds. Names that are too
+// long are replaced by a fingerprint, always the same one for the same name.
+func short(s string) string {
+	if len(s) <= 200 {
+		return s
+	}
+	return fmt.Sprintf("long-%x", sha256.Sum256([]byte(s)))
+}
+
+func (a *Activity) shorten() {
+	a.ID, a.Group, a.Agent = short(a.ID), short(a.Group), short(a.Agent)
+	if len(a.Cmd) > 4000 {
+		a.Cmd = strings.ToValidUTF8(a.Cmd[:4000], "") + "…"
+	}
+}
 
 // Activity is something known to have been working in the folder between two
 // snapshots: a command run through UndoBox, an agent's tool call, or an undo.
@@ -89,12 +115,12 @@ func readTimeline(path string) (*timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(nil, 16<<20)
 	acts := map[string]*Activity{}
-	for sc.Scan() {
+	for len(b) > 0 {
+		var line []byte
+		line, b, _ = bytes.Cut(b, []byte("\n"))
 		var r tlRec
-		if json.Unmarshal(sc.Bytes(), &r) != nil {
+		if len(line) > 1<<20 || json.Unmarshal(line, &r) != nil {
 			continue
 		}
 		if r.Snap != nil {
@@ -111,7 +137,7 @@ func readTimeline(path string) (*timeline, error) {
 			}
 		}
 	}
-	return t, sc.Err()
+	return t, nil
 }
 
 func appendTimeline(path string, r tlRec) error {
@@ -164,11 +190,18 @@ func (t *timeline) index(id int) int {
 
 // Folder is an opened protected folder.
 type Folder struct {
-	Conf  FolderConf
-	Conf0 *Config
-	dir   string
-	st    *store
-	alive *os.File         // held while an activity of ours runs
+	Conf     FolderConf
+	Conf0    *Config
+	dir      string
+	st       *store
+	alive    *os.File      // held while an activity of ours runs
+	rootInfo os.FileInfo   // the folder itself, as it was at the last save
+	Wait     time.Duration // for another save or undo to finish; 0 means ten minutes
+
+	cache     map[string]cached // the scan cache as last read, for programs that check often
+	cacheTime int64
+	cacheSeen os.FileInfo
+
 	stats map[string]fstat // from the latest scan
 	keep  bool             // do not clean up: an undo is being prepared or carried out
 	temps []string         // leftovers of an interrupted undo, seen by the latest scan
@@ -196,10 +229,12 @@ func OpenFolder(c *Config, id string) (*Folder, error) {
 	return nil, errors.New("that folder is not protected")
 }
 
+// Close lets go of open files. The Folder stays usable; what it remembers
+// makes the next Save faster.
 func (f *Folder) Close()         { f.st.close() }
 func (f *Folder) tlPath() string { return filepath.Join(f.dir, "timeline.jsonl") }
 func (f *Folder) lock() (*os.File, error) {
-	return lockPath(filepath.Join(f.dir, "lock"), 10*time.Minute)
+	return lockPath(filepath.Join(f.dir, "lock"), cmp.Or(f.Wait, 10*time.Minute))
 }
 
 // Begin notes that something is about to work in the folder, after saving it.
@@ -212,6 +247,7 @@ func (f *Folder) Begin(a Activity, prog Progress) (*Activity, *Report, error) {
 	if a.ID == "" {
 		a.ID = tmpName()
 	}
+	a.shorten()
 	if a.PID != 0 {
 		if f.alive, err = lockPath(filepath.Join(f.dir, a.lockFile()), time.Second); err != nil {
 			return nil, rep, err
@@ -244,7 +280,7 @@ func (f *Folder) EndByID(id string) (*Report, error) {
 		return nil, err
 	}
 	for _, a := range t.Acts {
-		if a.ID == id && a.End == 0 {
+		if a.ID == short(id) && a.End == 0 {
 			return f.End(a, nil)
 		}
 	}

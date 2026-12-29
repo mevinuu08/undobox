@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,11 +53,9 @@ func age(t *testing.T, f *Folder, by func(i int) time.Duration) {
 	}
 }
 
-func big(i int) string {
+func big(i int) string { // random, so that it does not compress
 	b := make([]byte, 300<<10)
-	for j := range b {
-		b[j] = byte(j*i>>3 ^ j ^ i)
-	}
+	rand.New(rand.NewSource(int64(i))).Read(b)
 	return string(b)
 }
 

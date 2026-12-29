@@ -229,7 +229,7 @@ func (f *Folder) openRoot() {
 	}
 	for i := len(t.Snaps) - 1; i >= 0; i-- {
 		if m := t.Snaps[i].Mode; m&0o500 == 0o500 {
-			os.Chmod(f.Conf.Path, fileMode(m))
+			chmodFolder(f.Conf.Path, fileMode(m))
 			return
 		}
 	}

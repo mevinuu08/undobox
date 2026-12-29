@@ -754,6 +754,9 @@ func status() error {
 			fmt.Println("  PROBLEM:", g.Folders[fc.ID].Error)
 		default:
 			fmt.Println("  Checked", when(g.Folders[fc.ID].Checked))
+			if n := g.Folders[fc.ID].Next; time.Until(n) > 0 {
+				fmt.Printf("  Resting until %s after a big save; changes until then are saved together\n", n.Local().Format("15:04:05"))
+			}
 		}
 		if len(fc.Skip) > 0 {
 			fmt.Println("  Skipped by your rule:", strings.Join(fc.Skip, ", "))

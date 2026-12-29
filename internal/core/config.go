@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -82,8 +83,17 @@ func LoadConfig() (*Config, error) {
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, fmt.Errorf("the settings file %s cannot be read: %w", filepath.Join(h, "config.json"), err)
 	}
+	for _, f := range c.Folders {
+		if !goodID.MatchString(f.ID) { // it becomes part of a path
+			return nil, fmt.Errorf("the settings file %s is damaged: %q cannot be the id of a folder", filepath.Join(h, "config.json"), f.ID)
+		}
+	}
+	c.MaxFileMB, c.CapGB = min(max(c.MaxFileMB, 0), 1<<30), min(max(c.CapGB, 0), 1<<20)
+	c.KeepDays = min(max(c.KeepDays, 1), 36500)
 	return c, nil
 }
+
+var goodID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // EditConfig changes the settings while holding a lock.
 func EditConfig(edit func(*Config) error) error {
@@ -242,6 +252,9 @@ func Protect(path string, background bool, skip []string) (FolderConf, error) {
 	}
 	if !fi.IsDir() {
 		return out, fmt.Errorf("%s is a file; choose the folder that holds it", path)
+	}
+	if !utf8.ValidString(p) {
+		return out, fmt.Errorf("the name of %s holds bytes that are not text, which UndoBox cannot keep in its settings; rename the folder first", Show(path))
 	}
 	if filepath.Dir(p) == p {
 		return out, errors.New("the whole disk is too much to protect; choose the folder your agent works in")

@@ -265,7 +265,7 @@ func TestOwnFileInPlaceOfAFolder(t *testing.T) {
 	if !strings.Contains(string(out), "notes") {
 		t.Errorf("does not say what was left out: %s", out)
 	}
-	out, _ = b.cmd("undo", "1", "--only", "notes/a.txt", "--yes").CombinedOutput()
+	b.cmd("undo", "1", "--only", "notes/a.txt", "--yes").Run()
 	b.want("notes", "my own file")
 	b.undobox("undo", "1", "--all", "--yes")
 	b.want("notes/a.txt", "a")

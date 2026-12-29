@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +70,7 @@ func Hook(in io.Reader, out io.Writer, strict bool) error {
 		if err != nil {
 			return err
 		}
+		f.Wait = 4 * time.Minute // Claude Code stops waiting for a hook after ten
 		if pre {
 			a := core.Activity{ID: h.ToolUseID, Kind: "tool", Agent: "Claude Code", Cmd: describe(&h), Group: h.Prompt}
 			if a.Group == "" {
@@ -171,7 +173,7 @@ func firstTime(name string) bool {
 			}
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, filepath.Base(name)), os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(name)))), os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return !errors.Is(err, os.ErrExist)
 	}

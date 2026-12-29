@@ -93,7 +93,7 @@ async function showFolder(f) {
   $("path").textContent = f.path;
   const bad = f.glance.pending ? "" : problem(f), last = f.glance.last;
   $("status").classList.toggle("bad", !!bad);
-  $("status").textContent = bad || `Protected: ${many(last?.files ?? 0, "file", "files")}, ${size(last?.bytes ?? 0)}. Saved copies use ${size(f.glance.used)}.`;
+  $("status").textContent = bad || `Protected: ${many(last?.files ?? 0, "file", "files")}, ${size(last?.bytes ?? 0)}. Saved copies use ${size(f.glance.used)}.${f.rests ? ` Next check at ${clock(f.next)}, after a big save.` : ""}`;
   $("pending").hidden = !f.glance.pending;
   const un = last?.unsaved ?? 0;
   $("unsaved-open").hidden = !un;

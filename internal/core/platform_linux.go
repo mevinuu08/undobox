@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"syscall"
@@ -48,3 +49,17 @@ func syncTree(dir string) error {
 }
 
 const syncEachFile = false
+
+// startWriting asks the disk to begin with what is written so far.
+func startWriting(f *os.File) { unix.SyncFileRange(int(f.Fd()), 0, 0, unix.SYNC_FILE_RANGE_WRITE) }
+
+// chmodFolder changes a folder that cannot be opened for reading. It never
+// follows a link.
+func chmodFolder(path string, mode os.FileMode) error {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	return os.Chmod(fmt.Sprintf("/proc/self/fd/%d", fd), mode)
+}

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -71,7 +72,7 @@ var ErrAway = errors.New("the folder is not there right now (is its drive connec
 
 type scanner struct {
 	f       *Folder
-	root    string
+	root    *os.Root // everything is read through this handle, so no link leads outside
 	old     map[string]cached
 	oldTime int64
 	sem     chan struct{}
@@ -80,7 +81,6 @@ type scanner struct {
 	todo    []*node
 	temps   []string
 	temp    string // how temporary files of an unfinished undo start
-	err     error
 }
 
 func (s *scanner) skip(rel, name string) bool {
@@ -96,14 +96,6 @@ func (s *scanner) skip(rel, name string) bool {
 	return false
 }
 
-func (s *scanner) fail(err error) {
-	s.mu.Lock()
-	if s.err == nil {
-		s.err = err
-	}
-	s.mu.Unlock()
-}
-
 func unsaved(n *node, was byte, note string) {
 	n.e.Kind, n.e.Was, n.e.Note = KindUnsaved, was, note
 	n.e.Size, n.e.MTime = n.st.size, n.st.mtime
@@ -112,15 +104,70 @@ func unsaved(n *node, was byte, note string) {
 	}
 }
 
-func (s *scanner) dir(n *node) {
-	full := filepath.Join(s.root, filepath.FromSlash(n.rel))
-	des, err := os.ReadDir(full)
+var errReplaced = errors.New("it was replaced by something else at the same moment")
+
+// openSame opens a folder and makes sure it is the one that was looked at
+// before, not something that took its place, such as a link to elsewhere.
+func openSame(path string, want fs.FileInfo) (*os.Root, error) {
+	r, err := os.OpenRoot(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrPermission) {
-			unsaved(n, 'd', noteLocked)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			unsaved(n, 'd', "could not be read: "+plainErr(err))
-		}
+		return nil, err
+	}
+	have, err := r.Stat(".")
+	if err == nil && !os.SameFile(have, want) {
+		err = errReplaced
+	}
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// openKid opens a folder inside another one, with the same promise.
+func openKid(r *os.Root, name string, want fs.FileInfo) (*os.Root, error) {
+	k, err := r.OpenRoot(name)
+	if err != nil || runtime.GOOS == "windows" { // there, the handle alone keeps us inside
+		return k, err
+	}
+	have, err := k.Stat(".")
+	if err == nil && !os.SameFile(have, want) {
+		err = errReplaced
+	}
+	if err != nil {
+		k.Close()
+		return nil, err
+	}
+	return k, nil
+}
+
+func (s *scanner) start(n *node) {
+	r, err := s.root.OpenRoot(".")
+	if err != nil {
+		unsaved(n, 'd', cannotRead(err))
+		return
+	}
+	s.dir(n, r)
+}
+
+func cannotRead(err error) string {
+	if errors.Is(err, fs.ErrPermission) {
+		return noteLocked
+	}
+	return "could not be read: " + plainErr(err)
+}
+
+// dir lists one folder, given as an open handle, which it closes.
+func (s *scanner) dir(n *node, r *os.Root) {
+	defer r.Close()
+	var des []fs.DirEntry
+	d, err := r.Open(".")
+	if err == nil {
+		des, err = d.ReadDir(-1)
+		d.Close()
+	}
+	if err != nil {
+		unsaved(n, 'd', cannotRead(err))
 		return
 	}
 	n.kids = make([]*node, 0, len(des))
@@ -136,7 +183,7 @@ func (s *scanner) dir(n *node) {
 			s.mu.Unlock()
 			continue
 		}
-		fi, err := de.Info()
+		fi, err := de.Info() // came with the listing, through the same handle
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue // deleted while we were looking
@@ -145,7 +192,7 @@ func (s *scanner) dir(n *node) {
 			n.kids = append(n.kids, k)
 			continue
 		}
-		k.st, k.e.Mode = statOf(fi), modeBits(fi.Mode())
+		k.st, k.e.Mode = statOf(fi), entryMode(fi)
 		n.kids = append(n.kids, k)
 		switch mode := fi.Mode(); {
 		case s.skip(k.rel, name):
@@ -157,17 +204,25 @@ func (s *scanner) dir(n *node) {
 			k.e.Size, k.e.MTime = 0, 0
 		case mode.IsDir():
 			k.e.Kind = KindDir
+			kid, err := openKid(r, name, fi)
+			if errors.Is(err, fs.ErrNotExist) {
+				k.e.Kind = 0
+				continue
+			} else if err != nil {
+				unsaved(k, 'd', cannotRead(err))
+				continue
+			}
 			s.wg.Add(1)
 			select {
 			case s.sem <- struct{}{}:
-				go func() { defer s.wg.Done(); s.dir(k); <-s.sem }()
+				go func() { defer s.wg.Done(); s.dir(k, kid); <-s.sem }()
 			default:
-				s.dir(k)
+				s.dir(k, kid)
 				s.wg.Done()
 			}
 		case mode&fs.ModeSymlink != 0:
 			k.e.Kind, k.e.Mode = KindLink, 0
-			if k.e.Link, err = os.Readlink(filepath.Join(full, name)); err != nil {
+			if k.e.Link, err = r.Readlink(name); err != nil {
 				unsaved(k, 'o', "the link could not be read")
 			}
 		case mode.IsRegular():
@@ -265,7 +320,7 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	} else if !fi.IsDir() {
 		return nil, nil, fmt.Errorf("%s has been replaced by something that is not a folder; move that aside first", f.Conf.Path)
 	}
-	if err := f.st.load(); err != nil {
+	if err := f.st.loadIfNew(); err != nil {
 		return nil, nil, err
 	}
 
@@ -279,16 +334,25 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	}
 	defer f.st.guard(true)
 
-	s := &scanner{f: f, root: f.Conf.Path, sem: make(chan struct{}, workers())}
+	s := &scanner{f: f, sem: make(chan struct{}, workers())}
 	s.old, s.oldTime = f.readCache()
 	if j := f.pending(); j != nil {
 		s.temp = tempPrefix + j.Temp + "-"
 	}
 	root := &node{e: Entry{Kind: KindDir}}
+	f.rootInfo = nil
 	if !gone {
 		root.e.Mode = modeBits(fi.Mode())
-		s.dir(root)
-		s.wg.Wait()
+		if s.root, err = openSame(f.Conf.Path, fi); err == nil {
+			defer s.root.Close()
+			f.rootInfo = fi
+			s.start(root)
+			s.wg.Wait()
+		} else if errors.Is(err, fs.ErrPermission) {
+			unsaved(root, 'd', noteLocked)
+		} else {
+			return nil, nil, fmt.Errorf("cannot read %s: %w", f.Conf.Path, err)
+		}
 		if root.e.Kind == KindUnsaved {
 			if root.e.Note == noteLocked {
 				return nil, nil, fmt.Errorf("%s has been locked: its permissions were taken away. `undobox undo` opens it again", f.Conf.Path)
@@ -300,14 +364,18 @@ func (f *Folder) save(auto bool, prog Progress) (*Snap, *Report, error) {
 	if !rep.First {
 		rep.WasUnsaved = t.last().Unsaved
 	}
-	f.storeFiles(s, rep, prog)
-	if s.err != nil {
-		return nil, nil, s.err
+	f.stats, f.temps = map[string]fstat{}, s.temps
+	if last := t.last(); last != nil && !gone && !last.Gone && last.Mode == root.e.Mode && len(s.todo) == 0 {
+		files := 0
+		if f.unchanged(root, last.root(), rep, &files) && files == len(s.old) {
+			rep.Snap, rep.Took = *last, time.Since(t0)
+			return last, rep, nil
+		}
+		rep.Unsaved = nil
 	}
+	f.storeFiles(s, rep, prog)
 
 	snap := Snap{ID: t.Next, Time: time.Now(), Mode: root.e.Mode, Auto: auto, Gone: gone}
-	f.stats = map[string]fstat{}
-	f.temps = s.temps
 	cache := map[string]cached{}
 	rh, err := f.buildTree(root, &snap, rep, cache)
 	if err != nil {
@@ -361,12 +429,18 @@ func (f *Folder) storeFiles(s *scanner, rep *Report, prog Progress) {
 		})
 	}
 	// Many reads at once: files that are not in memory mostly wait for the disk.
-	parallelN(4*workers(), s.todo, func(n *node) {
+	// Files of one folder share its handle.
+	save := func(dir *os.Root, err error, n *node) {
 		defer done.Add(1)
-		sf, err := f.st.saveFile(filepath.Join(s.root, filepath.FromSlash(n.rel)))
+		var sf savedFile
+		if err == nil {
+			sf, err = f.st.saveFile(dir, path.Base(n.rel))
+		}
 		switch {
 		case err == nil:
-			n.e.Hash, n.e.Size, n.e.MTime = sf.hash, sf.size, sf.mtime
+			// Permissions belong to the content they were read with: a secret
+			// may have been locked away just before it was written.
+			n.e.Hash, n.e.Size, n.e.MTime, n.e.Mode = sf.hash, sf.size, sf.mtime, sf.mode
 			if sf.unstable {
 				n.st = fstat{} // look again next time
 				s.mu.Lock()
@@ -382,13 +456,66 @@ func (f *Folder) storeFiles(s *scanner, rep *Report, prog Progress) {
 		default:
 			unsaved(n, 'f', "could not be read: "+plainErr(err))
 		}
+	}
+	var groups [][]*node
+	for rest := s.todo; len(rest) > 0; {
+		n := 1
+		for n < len(rest) && n < 16 && path.Dir(rest[n].rel) == path.Dir(rest[0].rel) {
+			n++
+		}
+		groups, rest = append(groups, rest[:n]), rest[n:]
+	}
+	parallelN(4*workers(), groups, func(ns []*node) {
+		dir, err := s.root.OpenRoot(filepath.FromSlash(path.Dir(ns[0].rel)))
+		if err == nil {
+			defer dir.Close()
+		}
+		for _, n := range ns {
+			save(dir, err, n)
+		}
 	})
 	close(stop)
 	tick.Wait()
 }
 
+// unchanged compares what is on the disk with a saved listing. Most background
+// checks end here, without writing anything.
+func (f *Folder) unchanged(n *node, h Hash, rep *Report, files *int) bool {
+	es, err := f.st.tree(h)
+	if err != nil || len(es) != len(n.kids) {
+		return false
+	}
+	sortKids(n)
+	for i, k := range n.kids {
+		if k.e.Kind == KindDir {
+			if es[i].Kind != KindDir || es[i].Name != k.e.Name || es[i].Mode != k.e.Mode || !f.unchanged(k, es[i].Hash, rep, files) {
+				return false
+			}
+		} else if k.e != es[i] {
+			return false
+		}
+		switch k.e.Kind {
+		case KindFile:
+			*files++
+		case KindUnsaved:
+			rep.Unsaved = append(rep.Unsaved, Unsaved{Path: k.rel, Reason: k.e.Note, Size: k.e.Size, Dir: k.e.Was == 'd'})
+		}
+		if f.keep {
+			f.stats[k.rel] = k.st
+		}
+	}
+	return true
+}
+
+func sortKids(n *node) {
+	byName := func(a, b *node) int { return strings.Compare(a.e.Name, b.e.Name) }
+	if !slices.IsSortedFunc(n.kids, byName) {
+		slices.SortFunc(n.kids, byName)
+	}
+}
+
 func (f *Folder) buildTree(n *node, snap *Snap, rep *Report, cache map[string]cached) (Hash, error) {
-	sort.Slice(n.kids, func(i, j int) bool { return n.kids[i].e.Name < n.kids[j].e.Name })
+	sortKids(n)
 	es := make([]Entry, 0, len(n.kids))
 	for _, k := range n.kids {
 		switch k.e.Kind {
@@ -421,6 +548,13 @@ func (f *Folder) buildTree(n *node, snap *Snap, rep *Report, cache map[string]ca
 func (f *Folder) cachePath() string { return filepath.Join(f.dir, "scan.cache") }
 
 func (f *Folder) readCache() (map[string]cached, int64) {
+	fi, err := os.Stat(f.cachePath())
+	if err != nil {
+		return nil, 0
+	}
+	if f.cacheSeen != nil && os.SameFile(fi, f.cacheSeen) && fi.ModTime().Equal(f.cacheSeen.ModTime()) && fi.Size() == f.cacheSeen.Size() {
+		return f.cache, f.cacheTime // still the file we read last time
+	}
 	b, err := os.ReadFile(f.cachePath())
 	if err != nil || len(b) < sha256.Size {
 		return nil, 0
@@ -439,6 +573,7 @@ func (f *Folder) readCache() (map[string]cached, int64) {
 	if r.bad {
 		return nil, 0
 	}
+	f.cache, f.cacheTime, f.cacheSeen = m, when, fi
 	return m, when
 }
 

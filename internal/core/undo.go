@@ -146,6 +146,14 @@ func (f *Folder) Undo(p *Plan, ids []int, prog Progress) (*Result, error) {
 }
 
 func (f *Folder) run(j *journal, sel, unlock map[string]bool, target, before *Snap, res *Result, prog Progress) error {
+	// Both lists must be readable before anything is promised or changed.
+	want := map[string]*Entry{}
+	if err := f.st.flatten(target.root(), "", want); err != nil {
+		return damagedList(err)
+	}
+	if err := f.st.flatten(before.root(), "", map[string]*Entry{}); err != nil {
+		return damagedList(err)
+	}
 	j.Paths = nil
 	for p := range sel {
 		j.Paths = append(j.Paths, []byte(p))
@@ -159,13 +167,9 @@ func (f *Folder) run(j *journal, sel, unlock map[string]bool, target, before *Sn
 	crashPoint("undo-journal")
 
 	// Open what was locked, look inside, and include what is found there.
-	want := map[string]*Entry{}
-	if err := f.st.flatten(target.root(), "", want); err != nil {
-		return err
-	}
 	cur := before
 	for round := 0; len(unlock) > 0 && round < 100; round++ {
-		root, err := os.OpenRoot(f.Conf.Path)
+		root, err := f.openDir()
 		if err != nil {
 			return err
 		}
@@ -246,9 +250,14 @@ func (f *Folder) apply(j *journal, sel map[string]bool, target, cur *Snap, res *
 		if err := os.Mkdir(f.Conf.Path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
+		fi, err := os.Lstat(f.Conf.Path)
+		if err != nil {
+			return err
+		}
+		f.rootInfo = fi
 		sel["."] = true
 	}
-	w := &writer{f: f, dir: f.Conf.Path, a: a, c: c, sel: sel, res: res, prog: prog, rootMode: target.Mode, curMode: cur.Mode, check: true, tag: j.Temp}
+	w := &writer{f: f, open: f.openDir, a: a, c: c, sel: sel, res: res, prog: prog, rootMode: target.Mode, curMode: cur.Mode, check: true, tag: j.Temp}
 	w.reopened = map[string]uint32{}
 	for q, mode := range j.Modes {
 		if p, err := strconv.Unquote(q); err == nil {
@@ -269,7 +278,10 @@ func (f *Folder) apply(j *journal, sel map[string]bool, target, cur *Snap, res *
 		}
 		return f.saveJournal(j)
 	}
-	if err := w.run(); err != nil {
+	stop := syncEarly(f.Conf.Path)
+	err := w.run()
+	stop()
+	if err != nil {
 		return err
 	}
 	if err := syncTree(f.Conf.Path); err != nil {
@@ -285,6 +297,54 @@ func (f *Folder) apply(j *journal, sel map[string]bool, target, cur *Snap, res *
 		return err
 	}
 	return os.Remove(f.journalPath())
+}
+
+// giveUp ends an interrupted undo that can be neither finished nor reversed,
+// so that it does not stand in the way of others.
+func (f *Folder) giveUp(res *Result) (*Result, error) {
+	res.Kept = append(res.Kept, Problem{"(the whole folder)", "left as it is, because the interrupted undo can no longer be reversed; use another row in the timeline"})
+	return res, os.Remove(f.journalPath())
+}
+
+func damagedList(err error) error {
+	if !errors.Is(err, errCorrupt) {
+		return err
+	}
+	return fmt.Errorf("nothing was changed, because the saved list of files is damaged. Run `undobox check`, save again, or choose another row (%w)", err)
+}
+
+// openDir opens the protected folder, if it is still the one just looked at.
+func (f *Folder) openDir() (*os.Root, error) {
+	if f.rootInfo == nil {
+		return nil, ErrAway
+	}
+	r, err := openSame(f.Conf.Path, f.rootInfo)
+	if errors.Is(err, errReplaced) {
+		err = fmt.Errorf("%s was replaced by something else while UndoBox was working, so it stopped", f.Conf.Path)
+	}
+	return r, err
+}
+
+// syncEarly keeps the disk busy while files are being written, so that less is
+// left to wait for at the end. It only saves time; the sync that counts is the
+// one after the last file.
+func syncEarly(dir string) (stop func()) {
+	if runtime.GOOS != "linux" {
+		return func() {}
+	}
+	quit := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-quit:
+				return
+			case <-time.After(300 * time.Millisecond):
+				syncTree(dir)
+			}
+		}
+	})
+	return func() { close(quit); wg.Wait() }
 }
 
 // Resume finishes an interrupted undo, or cancels it by putting the folder
@@ -309,7 +369,7 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if root, err := os.OpenRoot(f.Conf.Path); err == nil {
+	if root, err := f.openDir(); err == nil {
 		for _, p := range f.temps {
 			root.Remove(filepath.FromSlash(p)) // half-written copies; the real ones are in the store
 		}
@@ -319,7 +379,7 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 	res := &Result{Before: j.Before, Kept: []Problem{}, Failed: []Problem{}}
 	if ti < 0 || bi < 0 {
 		if cancel {
-			return res, os.Remove(f.journalPath()) // nothing to go back to; at least unblock
+			return f.giveUp(res)
 		}
 		return nil, errors.New("the saved points of the interrupted undo are gone; `undobox resume --cancel` clears it and leaves the folder as it is")
 	}
@@ -330,7 +390,10 @@ func (f *Folder) Resume(cancel bool, prog Progress) (*Result, error) {
 		m map[string]*Entry
 	}{{&target, a}, {&before, b}, {now, n}} {
 		if err := f.st.flatten(x.s.root(), "", x.m); err != nil {
-			return nil, err
+			if cancel {
+				return f.giveUp(res)
+			}
+			return nil, damagedList(err)
 		}
 	}
 	sel := map[string]bool{}
@@ -427,7 +490,21 @@ func (f *Folder) CopyTo(target int, dir string, prog Progress) (*Result, error) 
 		}
 		sel[p] = true
 	}
-	w := &writer{f: f, dir: dir, a: a, c: map[string]*Entry{}, sel: sel, res: res, prog: prog,
+	// It may be a folder that others can look into.
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	open := func() (*os.Root, error) {
+		r, err := openSame(dir, fi)
+		if err == nil {
+			if err = r.Chmod(".", 0o700); err != nil {
+				r.Close()
+			}
+		}
+		return r, err
+	}
+	w := &writer{f: f, open: open, a: a, c: map[string]*Entry{}, sel: sel, res: res, prog: prog,
 		rootMode: t.Snaps[i].Mode, tag: tmpName(), opened: func(map[string]uint32) error { return nil }}
 	return res, w.run()
 }
@@ -437,7 +514,7 @@ func (f *Folder) CopyTo(target int, dir string, prog Progress) (*Result, error) 
 // lead it outside the folder.
 type writer struct {
 	f                 *Folder
-	dir               string
+	open              func() (*os.Root, error)
 	root              *os.Root
 	a, c              map[string]*Entry
 	sel               map[string]bool
@@ -455,7 +532,7 @@ type writer struct {
 var errMoved = errors.New("it changed while undo was running")
 
 func (w *writer) run() (err error) {
-	if w.root, err = os.OpenRoot(w.dir); err != nil {
+	if w.root, err = w.open(); err != nil {
 		return err
 	}
 	defer w.root.Close()
@@ -540,12 +617,29 @@ func (w *writer) run() (err error) {
 	sort.Strings(opens)
 	for _, d := range opens {
 		if d == "." {
-			os.Chmod(w.dir, 0o700)
+			w.root.Chmod(".", 0o700)
 			continue
 		}
 		if err := w.root.Chmod(filepath.FromSlash(d), 0o700); err != nil {
 			w.res.failed(d, err)
 		}
+	}
+
+	// A folder that is to be private again must be so before its files return.
+	narrow := func(p string, now, then uint32) {
+		if tight := now & then & 0o777; open[p] == 0 && tight != now&0o777 {
+			if err := w.root.Chmod(filepath.FromSlash(p), fileMode(tight|0o700)); err != nil {
+				w.res.failed(p, err)
+			}
+		}
+	}
+	for _, p := range modes {
+		if w.a[p].Kind == KindDir {
+			narrow(p, w.c[p].Mode, w.a[p].Mode)
+		}
+	}
+	if w.check && w.sel["."] {
+		narrow(".", w.curMode, w.rootMode)
 	}
 
 	parallel(delFiles, func(p string) {
@@ -626,8 +720,8 @@ func (w *writer) run() (err error) {
 		if e := w.a[p]; e.Kind == KindFile {
 			if err := w.unchanged(p); err != nil {
 				w.problem(p, err)
-			} else if err := w.root.Chmod(filepath.FromSlash(p), fileMode(e.Mode)); err != nil {
-				w.res.failed(p, err)
+			} else if err := w.fileModeOnly(p, e); err != nil {
+				w.problem(p, err)
 			} else {
 				w.res.Modes++
 			}
@@ -646,13 +740,31 @@ func (w *writer) run() (err error) {
 		}
 	}
 	if m, ok := final["."]; ok && m != 0 {
-		if err := os.Chmod(w.dir, fileMode(m)); err != nil {
+		if err := w.root.Chmod(".", fileMode(m)); err != nil {
 			w.res.failed(".", err)
 		}
 	}
 	sortProblems(w.res.Kept)
 	sortProblems(w.res.Failed)
 	return nil
+}
+
+// fileModeOnly gives a file its permissions back. If the file has a second name
+// (a hard link), perhaps outside the folder, that one must not change with it.
+func (w *writer) fileModeOnly(p string, e *Entry) error {
+	fi, err := w.root.Lstat(filepath.FromSlash(p))
+	if err != nil {
+		return err
+	}
+	if hardLinks(fi) < 2 {
+		return w.root.Chmod(filepath.FromSlash(p), fileMode(e.Mode))
+	}
+	dir, err := w.root.OpenRoot(filepath.FromSlash(path.Dir(p)))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return w.file(dir, p)
 }
 
 func sortProblems(p []Problem) { sort.Slice(p, func(i, j int) bool { return p[i].Path < p[j].Path }) }
@@ -791,7 +903,10 @@ func (w *writer) file(dir *os.Root, p string) (err error) {
 			dir.Remove(tmp)
 		}
 	}()
-	err = w.f.st.writeTo(e.Hash, out)
+	err = w.f.st.writeTo(e.Hash, e.Size, out)
+	if err == nil && runtime.GOOS != "windows" {
+		err = out.Chmod(fileMode(e.Mode))
+	}
 	if err == nil && syncEachFile {
 		err = out.Sync()
 	}
@@ -806,8 +921,10 @@ func (w *writer) file(dir *os.Root, p string) (err error) {
 	if err := dir.Chtimes(tmp, mt, mt); err != nil {
 		return err
 	}
-	if err := dir.Chmod(tmp, fileMode(e.Mode)); err != nil {
-		return err
+	if runtime.GOOS == "windows" { // a read-only file must be closed first there
+		if err := dir.Chmod(tmp, fileMode(e.Mode)); err != nil {
+			return err
+		}
 	}
 	if err := w.safe(p); err != nil {
 		return err

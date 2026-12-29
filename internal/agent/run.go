@@ -47,7 +47,7 @@ func Run(f *core.Folder, name string, argv []string, begun func(*core.Report), p
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	timer := time.NewTimer(Pause(first))
+	timer := time.NewTimer(Pause(first, 0))
 	defer timer.Stop()
 	for running := true; running; {
 		select {
@@ -60,7 +60,7 @@ func Run(f *core.Folder, name string, argv []string, begun func(*core.Report), p
 			}
 		case <-timer.C:
 			_, r, _ := f.Save(true, nil)
-			timer.Reset(Pause(r))
+			timer.Reset(Pause(r, 0))
 		}
 	}
 	var ee *exec.ExitError

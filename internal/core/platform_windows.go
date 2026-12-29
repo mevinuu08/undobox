@@ -13,6 +13,14 @@ import (
 
 const openNoFollow = 0
 
+const badInName = "/\\:\x00"
+
+func ownership(fs.FileInfo) (mine, myGroup bool) { return true, true }
+
+func hardLinks(fs.FileInfo) uint64 { return 1 }
+
+func chmodFolder(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
+
 // cloneInto uses block cloning, which ReFS and Dev Drive support. NTFS does
 // not, so callers fall back to a plain copy there.
 func cloneInto(src *os.File, dstPath string) error {
@@ -121,3 +129,5 @@ func Detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true,
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
 }
+
+func startWriting(*os.File) {}

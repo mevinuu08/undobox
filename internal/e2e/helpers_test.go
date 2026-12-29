@@ -3,8 +3,8 @@
 package e2e
 
 import (
-	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -122,8 +122,10 @@ func (b *box) write(name, content string) {
 
 func (b *box) read(name string) string {
 	c, err := os.ReadFile(filepath.Join(b.dir, filepath.FromSlash(name)))
-	if err != nil {
-		return "<" + err.Error()[strings.LastIndex(err.Error(), ":")+2:] + ">"
+	if errors.Is(err, fs.ErrNotExist) {
+		return "<no such file or directory>" // each system words it differently
+	} else if err != nil {
+		return "<" + err.Error() + ">"
 	}
 	return string(c)
 }
@@ -239,7 +241,7 @@ func (b *box) project() {
 	b.write("ünïcödé 日本語 🎈.txt", "u")
 	must(b.t, os.MkdirAll(filepath.Join(b.dir, "empty folder", "inner"), 0o755))
 	if _, err := exec.LookPath("git"); err == nil {
-		b.sh("git init -q . && git -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false add -A -- README.md src .gitignore && git -c user.name=t -c user.email=t@example.invalid commit -qm one")
+		b.sh("git init -q . && git config maintenance.auto false && git config gc.auto 0 && git -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false add -A -- README.md src .gitignore && git -c user.name=t -c user.email=t@example.invalid commit -qm one")
 	}
 	if runtime.GOOS == "windows" {
 		return
@@ -259,5 +261,3 @@ func (b *box) project() {
 	must(b.t, os.Symlink("src/util", filepath.Join(b.dir, "link to folder")))
 	must(b.t, os.Symlink("nowhere/at all", filepath.Join(b.dir, "broken link")))
 }
-
-func lines(s string) int { return bytes.Count([]byte(s), []byte("\n")) }
