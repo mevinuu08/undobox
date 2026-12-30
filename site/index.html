@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>UndoBox: an undo button for AI agents</title>
+<meta name="description" content="UndoBox saves your folder while an AI agent works in it. If files get deleted or broken, press Undo. Free, for Windows, Mac and Linux.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="canonical" href="https://mevinuu08.github.io/undobox/">
+<meta property="og:title" content="UndoBox: an undo button for AI agents">
+<meta property="og:description" content="If an agent deletes or breaks your files, press Undo.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://mevinuu08.github.io/undobox/">
+<meta property="og:image" content="https://mevinuu08.github.io/undobox/img/share.jpg">
+<meta property="og:image:alt" content="Pressed plants on dark green paper beside the words: Undo what the agent did">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/averia-serif-libre-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+  <a class="home" href="./"><img src="icon.svg" width="38" height="38" alt="">UndoBox</a>
+  <nav aria-label="Page">
+    <a href="#afternoon">An example</a>
+    <a href="#undo">How it works</a>
+    <a href="#limits">What it can’t do</a>
+    <a href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="say">
+    <h1>Undo what the agent did.</h1>
+    <p class="lead">UndoBox saves your folder while Claude Code, Codex, Cursor or any other AI agent works in it. If the agent deletes or breaks your files, you press Undo and they come back.</p>
+    <p class="get"><a class="button" href="#download" id="get">Download</a> <span>Free and open source, for Windows, Mac and Linux</span></p>
+  </div>
+
+  <div class="sheet" id="sheet" role="group" aria-label="The photos folder: ten pictures of pressed plants">
+    <figure class="big" style="--i:url(img/cow-parsley.webp);--n:6"><img src="img/cow-parsley.webp" width="760" height="840" alt="Cow parsley" fetchpriority="high"><figcaption>cow-parsley.jpg</figcaption></figure>
+    <figure class="tall" style="--i:url(img/fern.webp);--n:2"><img src="img/fern.webp" width="380" height="840" alt="Fern"><figcaption>fern.jpg</figcaption></figure>
+    <figure class="tall" style="--i:url(img/meadow-grass.webp);--n:8"><img src="img/meadow-grass.webp" width="380" height="840" alt="Meadow grass"><figcaption>meadow-grass.jpg</figcaption></figure>
+    <figure class="wide" style="--i:url(img/willow.webp);--n:3"><img src="img/willow.webp" width="760" height="420" alt="Willow twig"><figcaption>willow.jpg</figcaption></figure>
+    <figure style="--i:url(img/dandelion.webp);--n:0"><img src="img/dandelion.webp" width="380" height="420" alt="Dandelion clock"><figcaption>dandelion.jpg</figcaption></figure>
+    <figure style="--i:url(img/silver-gum.webp);--n:5"><img src="img/silver-gum.webp" width="380" height="420" alt="Silver gum"><figcaption>silver-gum.jpg</figcaption></figure>
+    <figure style="--i:url(img/poppy-heads.webp);--n:7"><img src="img/poppy-heads.webp" width="380" height="420" alt="Poppy heads"><figcaption>poppy-heads.jpg</figcaption></figure>
+    <figure style="--i:url(img/ginkgo.webp);--n:1"><img src="img/ginkgo.webp" width="380" height="420" alt="Ginkgo leaves"><figcaption>ginkgo.jpg</figcaption></figure>
+    <figure style="--i:url(img/lavender.webp);--n:9"><img src="img/lavender.webp" width="380" height="420" alt="Lavender"><figcaption>lavender.jpg</figcaption></figure>
+    <figure style="--i:url(img/clover.webp);--n:4"><img src="img/clover.webp" width="380" height="420" alt="Clover"><figcaption>clover.jpg</figcaption></figure>
+  </div>
+
+  <div class="try" id="try" hidden>
+    <p><button type="button" class="button red" id="act">Let the agent run rm -rf photos</button></p>
+    <p id="tell" role="status">These are ten photos in a folder. An agent is about to tidy up.</p>
+    <label for="note">notes.md <span>Write something here while the photos are gone. Undo leaves your own edits alone.</span></label>
+    <textarea id="note" rows="2" spellcheck="false">call Anna about the seeds</textarea>
+  </div>
+</section>
+
+<section class="words first">
+  <p>AI agents are quick, and mostly they do what you ask. Now and then one runs the wrong command, and a folder of work is gone in less than a second. The agent will say sorry. It usually can’t get the files back.</p>
+  <p>Think of save points in a game. UndoBox makes one before the agent acts, and you can always go back to it.</p>
+</section>
+
+<section class="afternoon" id="afternoon">
+  <h2>One afternoon in a garden website</h2>
+  <p class="intro">Here is an example. The folder holds a small website with 240 photos, some pages and a hidden file with the shop’s password. The times are the ones you see in the UndoBox window further down.</p>
+
+  <ol class="stem">
+    <li><time>1:24 PM</time><h3>Claude Code changes a heading</h3><p>You asked for it, and it changes 12 pages. UndoBox saved the whole folder just before it began.</p></li>
+    <li><time>2:21 PM</time><h3>You write in your notes</h3><p>“Buy seeds.” UndoBox notices that a file changed and saves that too. You don’t have to do anything.</p></li>
+    <li><time>2:40 PM</time><h3>Claude Code adds a contact page</h3><p>One new file. It looks good, so you leave it.</p></li>
+    <li class="lost"><time>3:23 PM</time><h3>Codex tidies up</h3><p>It decides the folder is messy and runs this:</p><pre><code>rm -rf photos .env &amp;&amp; echo &gt; style.css</code></pre><p>All 240 photos are deleted. So is the hidden file with the password, and the style sheet is now empty. The bin on your desktop is empty as well, because terminal commands don’t use it.</p></li>
+    <li><time>3:38 PM</time><h3>You haven’t noticed yet</h3><p>You add “call Anna” to your notes.</p></li>
+    <li class="back"><time>3:42 PM</time><h3>You press Undo</h3><p>You open UndoBox. The change by Codex is already chosen. You press Undo, look through the list and confirm. The photos, the password file and the style sheet are back. “Call Anna” is still in your notes.</p></li>
+  </ol>
+</section>
+
+<section class="screens" aria-label="Pictures of the UndoBox window">
+  <figure class="one">
+    <picture><source media="(prefers-color-scheme: dark)" srcset="img/window-dark.webp"><img src="img/window-light.webp" width="1920" height="1320" loading="lazy" alt="The UndoBox window. A timeline lists the changes of the afternoon, and the one by Codex, 241 deleted and 1 changed, is selected."></picture>
+    <figcaption>Every change, who made it, and the command that did it.</figcaption>
+  </figure>
+  <figure class="two">
+    <picture><source media="(prefers-color-scheme: dark)" srcset="img/preview-dark.webp"><img src="img/preview-light.webp" width="1920" height="1320" loading="lazy" alt="The list UndoBox shows before an undo. 243 items will be undone. One item that may be your own edit is on a separate list and stays as it is."></picture>
+    <figcaption>Nothing happens until you have seen the list. Untick what you want to keep.</figcaption>
+  </figure>
+</section>
+
+<section class="facts">
+  <h2>What you can count on</h2>
+  <dl>
+    <div><dt>It works with any agent</dt><dd>UndoBox watches the folder and doesn’t care which program changes it. That is why it also catches terminal commands such as <code>rm -rf</code>, which the undo inside some agents misses.</dd></div>
+    <div><dt>It saves all kinds of files</dt><dd>Photos, documents, hidden files, files that git ignores, and the <code>.git</code> folder itself. Your folder doesn’t need to use git at all.</dd></div>
+    <div><dt>Your own edits stay</dt><dd>If a file changed again after the agent was done, that was probably you. UndoBox leaves it alone unless you tick it.</dd></div>
+    <div><dt>You can undo an undo</dt><dd>Going back is saved like any other change. If you picked the wrong moment, go forward again.</dd></div>
+    <div><dt>Nothing leaves your computer</dt><dd>There is no account and no tracking, and UndoBox never goes online. That also means it can’t tell you about new versions, so look here now and then.</dd></div>
+  </dl>
+</section>
+
+<section class="rings">
+  <div class="disc" role="img" aria-label="A slice of a tree trunk. The outer rings are close together and the inner ones are further apart."></div>
+  <div class="text">
+    <h2>Old versions thin out, like the rings of a tree</h2>
+    <p>If UndoBox kept every version forever, your disk would fill up. So the newest hour is kept in full, right at the bark. Further in, for changes the background check saved, one version for every ten minutes is enough.</p>
+    <p>After 30 days, old versions go. The copies of one folder may use up to 20 GB. The last 24 hours are never thrown away to make room.</p>
+    <p>One thing is never thinned out: the last copy of a file that was then deleted. That is the one you will come looking for.</p>
+  </div>
+</section>
+
+<section class="how" id="undo">
+  <h2>What happens when you press Undo</h2>
+  <p class="intro">Bringing files back is the moment when a tool like this must not make things worse. So it goes slowly and in this order.</p>
+  <ol>
+    <li><h3>It saves the folder as it is now</h3><p>Even the broken state. If you change your mind, you can return to it.</p></li>
+    <li><h3>It writes down the plan</h3><p>If the power goes out halfway, UndoBox knows where it stopped. Next time it offers to finish the job or to put everything back.</p></li>
+    <li><h3>It checks each file before using it</h3><p>Every saved file has a fingerprint, called a hash. The file is written next to the old one, the fingerprint is compared, and only then do they swap places in a single step.</p></li>
+    <li><h3>It stays inside your folder</h3><p>An agent could leave a link that points somewhere else on your computer. Undo doesn’t follow it.</p></li>
+  </ol>
+</section>
+
+<section class="closer">
+  <h2>Three ways to protect a folder</h2>
+  <p class="intro">The first one is on from the start. The other two are better, because UndoBox then saves right before the agent acts and knows which changes were the agent’s.</p>
+  <div class="ways">
+    <div><h3>In the background</h3><p>UndoBox looks for changes every few seconds, whichever agent you use. It can miss a file that was made and destroyed within those seconds.</p></div>
+    <div><h3>Before every Claude Code step</h3><p>Turn this on in the settings, or type:</p><pre><code>undobox hook install</code></pre></div>
+    <div><h3>Around any agent in the terminal</h3><p>Put two words and two dashes in front of the command you normally type:</p><pre><code>undobox run -- codex</code></pre></div>
+  </div>
+</section>
+
+<section class="limits" id="limits">
+  <div class="in">
+    <h2>What it can’t do</h2>
+    <p class="intro">Please read this part before you rely on it.</p>
+    <ul>
+      <li><h3>It only knows files in protected folders</h3><p>It can’t take back a sent email, pushed code, an online database, or a change outside the folder.</p></li>
+      <li><h3>It is not a backup</h3><p>The saved copies are on the same computer. If the disk breaks, they break with it. Keep your normal backups.</p></li>
+      <li><h3>It can’t see who is typing</h3><p>If you edit files while an agent is working, your edits count as the agent’s. They are in the list before you confirm, so look there.</p></li>
+      <li><h3>An agent could delete the saved copies</h3><p>They are kept outside your folder and are read-only, so an accidental <code>rm -rf</code> fails. A program that really wants to remove them still can, because it runs with your account.</p></li>
+      <li><h3>The copies are not encrypted</h3><p>They hold everything in the folder, passwords too. Only your user account can read them.</p></li>
+      <li><h3>Some files are left out</h3><p>Files over 1 GB, files that exist only online (OneDrive, iCloud), and files you aren’t allowed to read. UndoBox tells you which ones.</p></li>
+      <li><h3>If space runs out, new files are not saved</h3><p>UndoBox says so when that happens.</p></li>
+    </ul>
+    <p class="more"><a href="https://github.com/mevinuu08/undobox#what-it-cannot-do">The complete list, with the small print</a></p>
+  </div>
+</section>
+
+<section class="speed">
+  <h2>How long it takes</h2>
+  <p>We measured a folder with 48,000 files, 321 MB in all, on a small Linux server with a slow disk.</p>
+  <table>
+    <tbody>
+      <tr><th scope="row">The first save</th><td>6.9 seconds</td></tr>
+      <tr><th scope="row">Looking again when nothing changed</th><td>0.2 seconds</td></tr>
+      <tr><th scope="row">Saving one new file</th><td>0.2 seconds</td></tr>
+      <tr><th scope="row">Bringing everything back after all of it was deleted</th><td>5.0 seconds</td></tr>
+      <tr><th scope="row">Room for the saved copy</th><td>196 MB</td></tr>
+    </tbody>
+  </table>
+  <p>Every file that came back was the same as the original. On GitHub’s test machines the same undo took 14 seconds on a Mac and 49 seconds on Windows. Your folder is probably much smaller.</p>
+</section>
+
+<section class="ask">
+  <h2>Questions</h2>
+  <div class="qa">
+    <h3>I already use git. Do I need this?</h3>
+    <p>Git brings back what you committed. It doesn’t have the work since your last commit, files you never added, or anything on your ignore list. An agent can also break the <code>.git</code> folder. UndoBox saves all of that.</p>
+    <h3>Claude Code has /rewind. Isn’t that enough?</h3>
+    <p>It covers files that Claude edited itself. Files that a terminal command deleted don’t come back with it.</p>
+    <h3>Will it slow down my computer?</h3>
+    <p>It is built to rest about 95% of the time. After a big save it waits longer before it looks again, five minutes at most, and the window tells you when.</p>
+    <h3>What if I move or rename the folder?</h3>
+    <p>Open UndoBox, choose the folder and press “I moved or renamed it”. The history goes on in the new place. Until you do that, the new place is not protected.</p>
+    <h3>What happens after a restart?</h3>
+    <p>When you protect your first folder, UndoBox asks whether it may start by itself when you log in. If you say no, the window tells you that the background check is off.</p>
+    <h3>How well is it tested?</h3>
+    <p>A script plays the bad agent. It deletes, overwrites, renames and locks files, and the tests compare every file with the original afterwards. Others stop UndoBox in the middle of a save or an undo. All of them run on Windows, Mac and Linux after every change to the code. Only the Linux window has been used by hand so far.</p>
+    <h3>What does it cost?</h3>
+    <p>Nothing. The code is open under the MIT licence, so you can read it, change it and build it yourself.</p>
+    <h3>How do I get rid of it?</h3>
+    <p>Stop protecting your folders in the window, which deletes the saved copies. Turn off everything in the settings, then delete the program. Your own files stay as they are.</p>
+  </div>
+</section>
+
+<section class="download" id="download">
+  <h2>Download UndoBox <span class="v">0.2.0</span></h2>
+  <p class="intro"><strong>This is an early version.</strong> Keep your normal backups while you try it.</p>
+
+  <div class="os" id="windows">
+    <h3>Windows <small>10 or 11</small></h3>
+    <div>
+      <p><a class="button" href="https://github.com/mevinuu08/undobox/releases/download/v0.2.0/undobox-0.2.0-windows-x64.zip">Get it for Windows</a></p>
+      <ol><li>Unpack the file to a folder that can stay there, such as <code>Documents\UndoBox</code>.</li><li>Open <b>UndoBoxApp</b>.</li><li>Windows warns you, because Microsoft hasn’t checked this app. Choose <b>More info</b>, then <b>Run anyway</b>.</li></ol>
+    </div>
+  </div>
+  <div class="os" id="mac">
+    <h3>Mac <small>macOS 12 or newer, any chip</small></h3>
+    <div>
+      <p><a class="button" href="https://github.com/mevinuu08/undobox/releases/download/v0.2.0/undobox-0.2.0-mac.zip">Get it for Mac</a></p>
+      <ol><li>Unpack the file and drag <b>UndoBox</b> to <b>Applications</b>.</li><li>Open it. Your Mac warns you, because Apple hasn’t checked this app. Close the warning.</li><li>Go to <b>System Settings</b>, then <b>Privacy &amp; Security</b>. Scroll down and choose <b>Open Anyway</b>.</li></ol>
+    </div>
+  </div>
+  <div class="os" id="linux">
+    <h3>Linux <small>Ubuntu 22.04, Debian 12 or newer</small></h3>
+    <div>
+      <p><a class="button" href="https://github.com/mevinuu08/undobox/releases/download/v0.2.0/undobox-0.2.0-linux-x64.tar.gz">Get it for Linux</a> <a href="https://github.com/mevinuu08/undobox/releases/download/v0.2.0/undobox-0.2.0-linux-arm64.tar.gz">or for Linux on ARM</a></p>
+      <ol><li>Unpack the file.</li><li>Run <code>./install.sh</code> inside it.</li><li>Open UndoBox from your menu.</li></ol>
+    </div>
+  </div>
+
+  <h3 class="then">Then protect your first folder</h3>
+  <p>Press <b>Protect a folder</b> and pick the one your agent works in. That is all. From now on there is a way back.</p>
+  <p class="small">Already have an older version? <a href="https://github.com/mevinuu08/undobox#update">How to update</a>. To check that a file arrived unchanged, compare it with <a href="https://github.com/mevinuu08/undobox/releases/latest">SHA256SUMS.txt</a>.</p>
+</section>
+</main>
+
+<footer>
+  <div class="meadow" aria-hidden="true"></div>
+  <div class="ground">
+    <p><a href="https://github.com/mevinuu08/undobox">The code on GitHub</a> <a href="https://github.com/mevinuu08/undobox/issues">Report a problem</a> <a href="https://github.com/mevinuu08/undobox/releases">All versions</a></p>
+    <p>The plants on this page were never alive. A small program drew them. The page sets no cookies and doesn’t track you.</p>
+  </div>
+</footer>
+</body>
+</html>

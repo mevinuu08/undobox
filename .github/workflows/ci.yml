@@ -2,6 +2,7 @@ name: Test and build
 on:
   push:
     branches: ['**']
+    paths-ignore: ['site/**', '.github/workflows/site.yml']
   pull_request:
   workflow_dispatch:
     inputs:

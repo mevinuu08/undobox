@@ -13,7 +13,7 @@ If Claude Code, Codex, Cursor or any other agent deletes or breaks your files,<b
 [![Works on Windows, Mac and Linux](https://img.shields.io/badge/works%20on-Windows%20%7C%20Mac%20%7C%20Linux-0a665a)](#get-it)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-0a665a)](LICENSE)
 
-**[Download](https://github.com/mevinuu08/undobox/releases/latest)** &nbsp;·&nbsp; [Use it](#use-it) &nbsp;·&nbsp; [What it cannot do](#what-it-cannot-do) &nbsp;·&nbsp; [How it works](#how-it-works)
+**[Download](https://github.com/mevinuu08/undobox/releases/latest)** &nbsp;·&nbsp; [Website](https://mevinuu08.github.io/undobox/) &nbsp;·&nbsp; [Use it](#use-it) &nbsp;·&nbsp; [What it cannot do](#what-it-cannot-do) &nbsp;·&nbsp; [How it works](#how-it-works)
 
 <img src="docs/demo.gif" width="900" alt="An agent deleted 241 files. In UndoBox you press Undo, see the list of files that will come back, confirm, and they are back.">
 

@@ -1,0 +1,41 @@
+# Publishes the site folder at https://mevinuu08.github.io/undobox/
+# It runs again after each release, so the download links name the newest version.
+name: Website
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/site.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: site
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+      - name: Name the newest version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(gh release view --json tagName --jq .tagName | sed 's/^v//')
+          echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
+          sed -i -E "s#/download/v[0-9.]+/undobox-[0-9.]+-#/download/v$v/undobox-$v-#g; s#(class=\"v\">)[0-9.]+#\1$v#" site/index.html
+          for u in $(grep -o 'https://github.com/[^"]*/download/[^"]*' site/index.html); do curl -sfIL -o /dev/null "$u" || { echo "no such file: $u"; exit 1; }; done
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
