@@ -71,7 +71,12 @@ func TestStuckFolderDoesNotStopOthers(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
-	go func() { ended <- RunGuard(ctx) }()
+	go func() { ended <- RunGuard(ctx); close(ended) }()
+	t.Cleanup(func() { // Windows cannot delete files that are still open
+		l.Close()
+		stop()
+		<-ended
+	})
 	saves := func(id string) int {
 		c, _ := core.LoadConfig()
 		f, err := core.OpenFolder(c, id)
@@ -88,11 +93,15 @@ func TestStuckFolderDoesNotStopOthers(t *testing.T) {
 		}
 		return h.Last.ID
 	}
+	// After a save the check rests 20 times as long as that took, so on a slow
+	// computer the next one can be a good while away.
+	const limit = 90 * time.Second
 	wait := func(what string, ok func() bool) {
 		t.Helper()
-		for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(100 * time.Millisecond) {
+		for end := time.Now().Add(limit); !ok(); time.Sleep(100 * time.Millisecond) {
 			if time.Now().After(end) {
-				t.Fatal(what)
+				state, _ := os.ReadFile(guardFile("guard.json"))
+				t.Fatalf("%s; the check says %s", what, state)
 			}
 		}
 	}

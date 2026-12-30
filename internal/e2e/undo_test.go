@@ -506,7 +506,8 @@ func TestBackgroundCheck(t *testing.T) {
 	b.undobox("protect")
 	defer b.undobox("background", "off")
 	b.sh("rm -rf .env; echo x > README.md")
-	deadline := time.Now().Add(20 * time.Second)
+	// After a slow save the check rests for longer.
+	deadline := time.Now().Add(90 * time.Second)
 	for !strings.Contains(b.undobox("list"), "You or another program") {
 		if time.Now().After(deadline) {
 			t.Fatal("the background check did not notice the change")
