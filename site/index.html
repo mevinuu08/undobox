@@ -179,7 +179,7 @@
     <h3>What happens after a restart?</h3>
     <p>When you protect your first folder, UndoBox asks whether it may start by itself when you log in. If you say no, the window tells you that the background check is off.</p>
     <h3>How well is it tested?</h3>
-    <p>A script plays the bad agent. It deletes, overwrites, renames and locks files, and the tests compare every file with the original afterwards. Others stop UndoBox in the middle of a save or an undo. All of them run on Windows, Mac and Linux after every change to the code. Only the Linux window has been used by hand so far.</p>
+    <p>A script plays the bad agent. It deletes, overwrites, renames and locks files, and the tests compare every file with the original afterwards. Others stop UndoBox in the middle of a save or an undo. All of them run on Windows, Mac and Linux after every change to the code. On Windows and Mac, a test also clicks through the whole window with a real mouse. People have only used it on Linux so far.</p>
     <h3>What does it cost?</h3>
     <p>Nothing. The code is open under the MIT licence, so you can read it, change it and build it yourself.</p>
     <h3>How do I get rid of it?</h3>
@@ -191,6 +191,15 @@
   <h2>Download UndoBox <span class="v">0.2.0</span></h2>
   <p class="intro"><strong>This is an early version.</strong> Keep your normal backups while you try it.</p>
 
+  <h3 class="then">With one line</h3>
+  <p>This is the easy way, because it unpacks everything for you and there is usually no warning to click away. Copy the line for your computer and paste it in the terminal.</p>
+  <dl class="line">
+    <div><dt>Windows <small>in PowerShell</small></dt><dd><pre>irm https://mevinuu08.github.io/undobox/install.ps1 | iex</pre></dd></div>
+    <div><dt>Mac and Linux</dt><dd><pre>curl -fsSL https://mevinuu08.github.io/undobox/install.sh | sh</pre></dd></div>
+  </dl>
+  <p class="small">It installs UndoBox for you only, asks for no password, and checks that the download is complete. The same line updates it later. You can read <a href="install.ps1">the Windows script</a> and <a href="install.sh">the Mac and Linux script</a> first.</p>
+
+  <h3 class="then" id="byhand">Or by hand</h3>
   <div class="os" id="windows">
     <h3>Windows <small>10 or 11</small></h3>
     <div>

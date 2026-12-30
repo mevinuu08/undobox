@@ -47,12 +47,13 @@ func main() {
 		panic(err)
 	}
 	a := &App{}
+	letFront()
 	err = wails.Run(&options.App{
 		Title: core.AppName, Width: 960, Height: 680, MinWidth: 620, MinHeight: 440,
 		AssetServer:        &assetserver.Options{Assets: assets},
 		OnStartup:          a.start,
 		Bind:               []any{a},
-		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "io.undobox.app", OnSecondInstanceLaunch: func(options.SecondInstanceData) { wr.WindowShow(a.ctx) }},
+		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "io.undobox.app", OnSecondInstanceLaunch: a.again},
 		Windows:            &windows.Options{Theme: windows.SystemDefault},
 		Mac:                &mac.Options{About: &mac.AboutInfo{Title: core.AppName, Message: "Undo what an AI agent did to your files. Version " + core.Version, Icon: icon}},
 		Linux:              &linux.Options{Icon: icon, ProgramName: "undobox"},
@@ -89,6 +90,24 @@ func (a *App) start(ctx context.Context) {
 		}
 	}
 }
+
+// again brings the window to the front when UndoBox is opened while it is
+// already open. Showing it is not enough: on Windows it would stay behind the
+// other windows, and opening UndoBox would seem to do nothing.
+func (a *App) again(options.SecondInstanceData) {
+	if a.ctx == nil {
+		return // still starting, so it is about to appear anyway
+	}
+	if wr.WindowIsMinimised(a.ctx) {
+		wr.WindowUnminimise(a.ctx)
+	}
+	wr.WindowShow(a.ctx)
+	wr.WindowSetAlwaysOnTop(a.ctx, true)
+	wr.WindowSetAlwaysOnTop(a.ctx, false)
+}
+
+// step tells the page what is happening now, once a folder has been chosen.
+func (a *App) step(text string) { wr.EventsEmit(a.ctx, "step", text) }
 
 func (a *App) progress(done, total int) {
 	wr.EventsEmit(a.ctx, "progress", done, total)
@@ -161,6 +180,7 @@ func (a *App) AddFolder() (string, error) {
 	if err != nil || p == "" {
 		return "", err
 	}
+	a.step("Saving the folder…")
 	return a.protect(p)
 }
 
@@ -187,6 +207,7 @@ func (a *App) MovedFolder(id string) error {
 	if err != nil || p == "" {
 		return err
 	}
+	a.step("Looking at the folder…")
 	_, err = core.Moved(id, p)
 	return err
 }

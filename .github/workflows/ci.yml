@@ -1,8 +1,8 @@
 name: Test and build
 on:
   push:
-    branches: ['**']
-    paths-ignore: ['site/**', '.github/workflows/site.yml']
+    branches: ['**', '!try/**']
+    paths-ignore: ['site/**', '.github/workflows/site.yml', '.github/workflows/install.yml', 'scripts/test-install.sh']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -135,12 +135,41 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-0 xvfb
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./scripts/test-package.sh dist/undobox-*
 
+  # A real mouse goes through the whole window on Windows and Mac. The pictures
+  # are kept, so that a person can look at them.
+  window:
+    needs: app
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: windows-latest, built: windows-latest}
+          - {on: macos-15, built: macos-15-intel}
+          - {on: macos-26, built: macos-15-intel}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: undobox-${{ matrix.built }}
+          path: dist
+      - run: ./scripts/test-window.sh dist/undobox-*.zip pictures
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pictures-${{ matrix.on }}
+          path: pictures
+
   # On request, and only if everything above passed: a draft release with the
   # files that were just tested. A person looks at it and publishes it, which
   # also makes the tag. Start it with: gh workflow run ci.yml -f release=true
   release:
     if: inputs.release && github.ref == 'refs/heads/main'
-    needs: [test, security, copy-on-write-linux, download]
+    needs: [test, security, copy-on-write-linux, download, window]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -149,6 +178,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: undobox-*
           path: dist
           merge-multiple: true
       - env:

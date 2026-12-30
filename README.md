@@ -39,11 +39,27 @@ Think of save points in a game. UndoBox saves your folder before the agent acts.
 </table>
 
 > [!IMPORTANT]
-> **This is an early version, so keep your normal backups.** All automated tests pass on Windows, Mac and Linux, on test machines at GitHub. But only the Linux window has been used by hand so far.
+> **This is an early version, so keep your normal backups.** All automated tests pass on Windows, Mac and Linux, on test machines at GitHub. On Windows and Mac a test also clicks through the whole window with a real mouse. But people have only used it on Linux so far.
 
 ## Get it
 
-**[Download the newest version](https://github.com/mevinuu08/undobox/releases/latest)**
+**The easy way is one line in the terminal.** It installs UndoBox for you only, asks for no password, checks the download, and there is usually no warning to click away. The same line updates it later.
+
+Windows, in PowerShell:
+
+```powershell
+irm https://mevinuu08.github.io/undobox/install.ps1 | iex
+```
+
+Mac and Linux:
+
+```sh
+curl -fsSL https://mevinuu08.github.io/undobox/install.sh | sh
+```
+
+You can read [both](site/install.ps1) [scripts](site/install.sh) first. They are short.
+
+**Or [download the newest version](https://github.com/mevinuu08/undobox/releases/latest) and do it by hand:**
 
 | Your computer | File | Then |
 |---|---|---|
@@ -51,7 +67,7 @@ Think of save points in a game. UndoBox saves your folder before the agent acts.
 | **Mac**, macOS 12 or newer, any chip | `undobox-…-mac.zip` | Unpack it and drag **UndoBox** to **Applications** before you open it. |
 | **Linux**, Ubuntu 22.04, Debian 12 or newer | `undobox-…-linux-x64.tar.gz` (`arm64` for ARM) | Unpack it and run `./install.sh` inside it. |
 
-**Windows and Mac will warn you the first time.** Microsoft and Apple have not checked this app, so they do not know it.
+**By hand, Windows and Mac will warn you the first time.** Microsoft and Apple have not checked this app, so they do not know it.
 
 - Windows: choose **More info**, then **Run anyway**.
 - Mac: close the warning, open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**.
@@ -61,6 +77,8 @@ If you would rather not trust a ready-made file, you can build it yourself (see 
 ### Update
 
 UndoBox never goes online, so it cannot tell you about a new version. Look at the [download page](https://github.com/mevinuu08/undobox/releases) now and then. Your saved copies and settings stay.
+
+Run the line above again and open UndoBox once. Or by hand:
 
 - **Windows:** unpack the new version to a new folder, open it once, then delete the old folder.
 - **Mac:** close UndoBox, drag the new one to **Applications**, choose **Replace**, and open it once.
@@ -216,7 +234,7 @@ A script plays the rogue agent: it deletes, overwrites, renames, locks and repla
 
 ## Remove it
 
-`undobox hook remove`, `undobox login off`, `undobox background off`, then delete the program. The saved copies are in `~/.local/share/undobox` (Linux), `~/Library/Application Support/UndoBox` (Mac) or `%LocalAppData%\UndoBox` (Windows). They are read-only, so use `undobox forget FOLDER` first.
+`undobox hook remove`, `undobox login off`, `undobox background off`, then delete the program. The one-line install puts it in `%LocalAppData%\Programs\UndoBox` and the Start menu (Windows), in Applications and `~/.local/bin/undobox` (Mac), or in `~/.local/bin` and the app menu (Linux). The saved copies are in `~/.local/share/undobox` (Linux), `~/Library/Application Support/UndoBox` (Mac) or `%LocalAppData%\UndoBox` (Windows). They are read-only, so use `undobox forget FOLDER` first.
 
 ## Licence
 

@@ -282,7 +282,7 @@ function done(r, what, left = 0) {
 
 $("add").onclick = $("add-first").onclick = async () => {
   let added;
-  await busy("Saving the folder…", async () => {
+  await busy("Choose a folder…", async () => {
     const id = await go.AddFolder();
     if (id) { current = id; picked = undefined; added = true; }
   });
@@ -295,7 +295,7 @@ $("ask-login").onclose = async e => {
   try { await go.SetLogin(true); } catch (err) { note("That did not work", said(err)); }
   refresh();
 };
-$("moved").onclick = () => busy("Looking at the folder…", async () => { await go.MovedFolder(current); shown = ""; });
+$("moved").onclick = () => busy("Choose a folder…", async () => { await go.MovedFolder(current); shown = ""; });
 $("undo").onclick = () => busy("Looking at the folder…", async () => openPreview(await go.Preview(current, picked)));
 $("go").onclick = () => { $("preview").close(); busy("Undoing…", async () => done(await go.Undo(current, [...on]), "Done", plan.items.filter(i => i.later && !i.blocked && !on.has(i.id)).length)); };
 $("resume").onclick = () => busy("Finishing…", async () => done(await go.Resume(current, false), "Undo finished"));
@@ -325,6 +325,7 @@ for (const [id, m] of [["set-guard", "SetGuard"], ["set-login", "SetLogin"], ["s
     refresh();
   };
 }
+window.runtime.EventsOn("step", text => $("busy-text").textContent = text);
 window.runtime.EventsOn("progress", (n, total) => {
   $("busy-bar").max = total;
   $("busy-bar").value = n;

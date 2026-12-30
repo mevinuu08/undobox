@@ -1,0 +1,28 @@
+# Tries the one-line install from the website, on every system, whenever it
+# changes and after each release.
+name: Install
+on:
+  push:
+    branches: ['**', '!try/**']
+    paths: ['site/install.*', 'scripts/test-install.sh', '.github/workflows/install.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-15, macos-26, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-0 xvfb
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./scripts/test-install.sh
