@@ -26,3 +26,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-0 xvfb
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} ./scripts/test-install.sh
+      # The same again, but as a person does it: the line from the live website.
+      - if: runner.os == 'Windows'
+        run: |
+          for shell in powershell pwsh; do
+            $shell -NoProfile -Command 'irm https://mevinuu08.github.io/undobox/install.ps1 | iex; undobox version' | tee out
+            grep -q "is installed" out && grep -q "^UndoBox [0-9]" out
+          done
+      - if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://mevinuu08.github.io/undobox/install.sh | sh
+          ~/.local/bin/undobox version
